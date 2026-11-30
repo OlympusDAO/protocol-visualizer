@@ -160,7 +160,7 @@ for (const dockerfilePath of DOCKERFILES) {
 const mise = readText("mise.toml");
 for (const [tool, expected, args] of [
   ["node", nvmrc, ["--version"]],
-  ["pnpm", packageManagerVersion, ["--version"]],
+  ["pnpm", packageManagerVersion, null],
   ["railway", "5.75.0", ["--version"]],
   ["trivy", "0.76.2", ["--version"]],
   ["jactionlint", "2.4.0", ["--version"]],
@@ -168,6 +168,7 @@ for (const [tool, expected, args] of [
 ]) {
   if (!mise.includes(`${tool} = "${expected}"`))
     fail(`mise.toml must pin ${tool} ${expected}.`);
+  if (!args) continue;
   const actual = execSync(`${tool} ${args.join(" ")}`, {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "inherit"],

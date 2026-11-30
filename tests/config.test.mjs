@@ -1,19 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { test } from "node:test";
 
 import { createRailwayContext } from "railway/iac";
+import { parse } from "yaml";
 import defineInfrastructure from "../.railway/railway.ts";
-
-const requireFromFrontend = createRequire(
-  new URL("../apps/frontend/package.json", import.meta.url)
-);
-const { parse } = createRequire(
-  requireFromFrontend.resolve("vite/package.json")
-)("yaml");
 
 const railwayServices = defineInfrastructure(
   createRailwayContext({ environment: "production" })
@@ -250,7 +243,6 @@ test("CI exposes complete image coverage using existing build, scan and integrat
   const steps = imageJob.steps;
   const { scripts } = readJson("package.json");
   const validator = readFileSync("scripts/validate-images.sh", "utf8");
-  const dockerfiles = readFileSync("scripts/scan-dockerfiles.mjs", "utf8");
   const imageNames = [
     "indexer",
     "indexer-monitor",
@@ -329,8 +321,10 @@ test("CI exposes complete image coverage using existing build, scan and integrat
   assert.match(validator, /pnpm run scan:docker -- "\$image"/);
   assert.match(validator, /pnpm run scan:docker:dockerfiles/);
   assert.match(validator, /pnpm run scan:docker:runtime/);
-  assert(dockerfiles.includes("dockerfile:Dockerfile-*"));
-  assert(dockerfiles.includes('"node_modules"'));
+  assert.equal(
+    scripts["scan:docker:dockerfiles"],
+    "trivy config --severity MEDIUM,HIGH,CRITICAL --exit-code 1 --skip-dirs node_modules --file-patterns 'dockerfile:Dockerfile-*' ."
+  );
   assert(Object.hasOwn(workflow.on, "workflow_dispatch"));
   assert(!workflowText.includes("pnpm audit"));
   const ci = readFileSync(".github/workflows/ci.yml", "utf8");

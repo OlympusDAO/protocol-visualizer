@@ -1,12 +1,6 @@
 name: Bootstrap CI environment
 description: Install locked repository tools and dependencies.
 
-inputs:
-  install-dependencies:
-    description: Install workspace dependencies.
-    required: false
-    default: "true"
-
 runs:
   using: composite
   steps:
@@ -19,6 +13,5 @@ runs:
         cache: true
 
     - name: Install dependencies
-      if: inputs.install-dependencies == 'true'
       run: pnpm install --frozen-lockfile
       shell: bash

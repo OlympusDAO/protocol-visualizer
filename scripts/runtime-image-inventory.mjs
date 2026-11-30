@@ -1,18 +1,11 @@
 // Evaluate the existing SDK definition offline; never supply an environmentId.
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRailwayContext } from "railway/iac";
+import { parse } from "yaml";
 import defineInfrastructure from "../.railway/railway.ts";
 import { ownedImages } from "./container.mjs";
-
-const requireFromFrontend = createRequire(
-  new URL("../apps/frontend/package.json", import.meta.url)
-);
-const { parse } = createRequire(
-  requireFromFrontend.resolve("vite/package.json")
-)("yaml");
 
 export const localImageSkipReason =
   "Local development/test fixture, not deployed by Railway IaC, excluded by explicit user policy.";

@@ -11,7 +11,6 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -22,6 +21,7 @@ import {
   redis,
   service,
 } from "railway/iac";
+import { parse } from "yaml";
 import defineInfrastructure from "../.railway/railway.ts";
 import { ownedImages } from "../scripts/container.mjs";
 import {
@@ -29,32 +29,16 @@ import {
   runtimeImageInventory,
 } from "../scripts/runtime-image-inventory.mjs";
 
-const requireFromFrontend = createRequire(
-  new URL("../apps/frontend/package.json", import.meta.url)
-);
-const { parse } = createRequire(
-  requireFromFrontend.resolve("vite/package.json")
-)("yaml");
-
 function fixture(t) {
   const directory = realpathSync(mkdtempSync(path.join(tmpdir(), "pv-scan-")));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   mkdirSync(path.join(directory, "node_modules"));
-  symlinkSync(
-    realpathSync(new URL("../node_modules/railway", import.meta.url)),
-    path.join(directory, "node_modules/railway"),
-    "dir"
-  );
-  mkdirSync(path.join(directory, "apps/frontend/node_modules"), {
-    recursive: true,
-  });
-  symlinkSync(
-    realpathSync(
-      new URL("../apps/frontend/node_modules/vite", import.meta.url)
-    ),
-    path.join(directory, "apps/frontend/node_modules/vite"),
-    "dir"
-  );
+  for (const dependency of ["railway", "yaml"])
+    symlinkSync(
+      realpathSync(new URL(`../node_modules/${dependency}`, import.meta.url)),
+      path.join(directory, "node_modules", dependency),
+      "dir"
+    );
   for (const file of [
     "scripts/scan-container.mjs",
     "scripts/container.mjs",

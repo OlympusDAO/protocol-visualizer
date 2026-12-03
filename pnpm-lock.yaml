@@ -15,7 +15,7 @@ overrides:
   nanoid@<3.3.18: 3.3.18
   proxy-addr@>=1.1.0 <2.0.8: ^2.0.8
   qs@>=6.11.1 <6.16.1: 6.16.1
-  ws@>=8.0.0 <8.21.0: ^8.21.0
+  ws@>=8.0.0 <8.23.0: 8.23.0
   yaml@<2.8.3: 2.8.3
   envio>@fuel-ts/crypto@<0.103.0: 0.103.0
   envio>@fuel-ts/errors@<0.103.0: 0.103.0
@@ -2213,7 +2213,7 @@ packages:
         integrity: sha512-I1fSfDCZL5P0v33sVqeTDSpcstAg/N+wF5HS033mogOVIp4B+oHC7oOCsA3axAbBSGTJ8QubbNmnIRN/h8U7hg==,
       }
     peerDependencies:
-      ws: ^8.21.0
+      ws: 8.23.0
 
   jiti@2.7.0:
     resolution:
@@ -2952,10 +2952,10 @@ packages:
       yaml:
         optional: true
 
-  ws@8.21.0:
+  ws@8.23.0:
     resolution:
       {
-        integrity: sha512-Vsp28b7DRcimFQvrqu2Wek3z1iYxDCWqHYB8Qsnk/S4RfaCQzPGPyBNuVjJV3cd6UiKtUtp6sNM77gWvzcCH+g==,
+        integrity: sha512-wCkmX8QMOrKjgO8HW2WyDbTSGeqkocxgDzS9iR79rEAexty6/2qzilx3Ag8Tqf9ykop3irLKle0MtVn5qjVnoQ==,
       }
     engines: { node: ">=10.0.0" }
     peerDependencies:
@@ -4167,9 +4167,9 @@ snapshots:
 
   ipaddr.js@1.9.1: {}
 
-  isows@1.0.7(ws@8.21.0):
+  isows@1.0.7(ws@8.23.0):
     dependencies:
-      ws: 8.21.0
+      ws: 8.23.0
 
   jiti@2.7.0: {}
 
@@ -4567,9 +4567,9 @@ snapshots:
       "@scure/bip32": 1.7.0
       "@scure/bip39": 1.6.0
       abitype: 1.2.3(typescript@7.0.2)
-      isows: 1.0.7(ws@8.21.0)
+      isows: 1.0.7(ws@8.23.0)
       ox: 0.14.59(typescript@7.0.2)
-      ws: 8.21.0
+      ws: 8.23.0
     optionalDependencies:
       typescript: 7.0.2
     transitivePeerDependencies:
@@ -4592,7 +4592,7 @@ snapshots:
       tsx: 4.21.0
       yaml: 2.8.3
 
-  ws@8.21.0: {}
+  ws@8.23.0: {}
 
   yaml@2.8.3:
     optional: true

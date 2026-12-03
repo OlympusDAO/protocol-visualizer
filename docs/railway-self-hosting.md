@@ -228,7 +228,7 @@ infrastructure produces a native no-op. The job then:
 1. Waits for the newest exact-SHA Dependency Audit **push** run, managed CodeQL **dynamic** run (workflow `255339919`), and reported external checks/statuses. Missing/pending results time out; failed/cancelled/skipped required runs block release. It then rejects an outdated `master` SHA before dependency installation or Railway token use; the final pre-apply current-master check remains.
 2. Uses the locked shared bootstrap with dependencies for SDK evaluation. The earlier checkout only makes the declaration-only release module available to read-only gates; no dependency installation or Railway credential is used by those gates. A missing deployment token fails before the native plan or any other provider command.
 3. Runs native `railway config plan --environment "$RAILWAY_ENVIRONMENT_ID" --out <temporary-plan>` under umask 077, capturing stdout/stderr privately. The plan reads/evaluates/previews; it does not apply infrastructure changes. No PR plan, uploaded/downloaded artifact or cross-run state is used.
-4. After the fresh plan captures its ETag, checks the cache-password prerequisite once, before apply. Validates the plan shape/main database image-transition policy and rejects an outdated queued release if current `master` differs. Native saved-plan apply binds the environment, source tree, revision/ETag and hash; CI does not duplicate those checks in JavaScript.
+4. After the fresh plan captures its ETag, checks the cache-password prerequisite once, before apply. Validates the saved plan, blocks bucket creates and main database image transitions, and rejects outdated releases if current `master` differs. Native saved-plan apply binds the environment, source tree, revision/ETag and hash; CI does not duplicate those checks in JavaScript.
 5. Applies that fresh local plan with the native CLI and accepts only `applied`/`noop` at the top level and for every change, never exit zero alone. No `--confirm-destructive` is supplied. Main PostgreSQL source-image changes require the separately approved [production rebuild procedure](indexer-operations.md#database-major-version-rebuild).
 
 Plan and apply remain inside the CI dependency graph, serialized together with
@@ -494,6 +494,18 @@ The command applies the saved changes without re-evaluating the authoring file.
 If Railway rejects a stale plan, generate a fresh plan and review it again.
 Do not add `--confirm-destructive` to bypass an unexpected destructive change.
 A manual production apply can invalidate an in-flight CI plan; coordinate separately approved maintenance with automatic releases.
+
+#### Provision a bucket instance
+
+If the production plan proposes creating a bucket, provision its instance in
+that environment before applying. An existing project-level bucket record may
+come from a preview. Railway can report a successful apply while leaving the
+production instance absent. See [Railway CLI issue #1346](https://github.com/railwayapp/cli/issues/1346).
+
+For an existing bucket record, use a bucket-only environment patch targeting
+that bucket ID with the declared region and `isCreated: true`. Verify the bucket
+instance in production, then generate a fresh plan. The plan should no longer
+propose creating that bucket before CI deploys its consumers.
 
 #### Verify native apply results
 

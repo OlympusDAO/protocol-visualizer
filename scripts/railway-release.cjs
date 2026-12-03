@@ -175,6 +175,15 @@ module.exports = {
           "Incomplete saved plan change; refusing automatic production apply."
         );
       }
+      // Railway CLI issue #1346 tracks bucket creates that leave no environment instance.
+      if (
+        change.kind === "resource.create" &&
+        change.address.startsWith("bucket.")
+      ) {
+        throw new Error(
+          `Automatic production apply blocked for ${change.address}. Provision its bucket instance in the target environment, then generate a fresh plan.`
+        );
+      }
       if (
         change.address === "database.Postgres" &&
         change.kind === "resource.update" &&

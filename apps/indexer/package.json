@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "envio": "3.19.0",
-    "viem": "2.57.14"
+    "viem": "2.58.7"
   },
   "devDependencies": {
     "@types/node": "24.19.2",

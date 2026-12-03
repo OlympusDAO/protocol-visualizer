@@ -10,7 +10,7 @@ import { ownedImages } from "./container.mjs";
 export const localImageSkipReason =
   "Local development/test fixture, not deployed by Railway IaC, excluded by explicit user policy.";
 export const providerImageReason =
-  "Upstream maintains image contents; repository selects the pinned tag/digest; findings reviewed separately, not treated as owned-app failures.";
+  "Upstream maintains these images. Provider findings are reviewed separately from owned-app failures.";
 const root = fileURLToPath(new URL("../", import.meta.url));
 
 export function imageInventory(resources, compose) {

@@ -23,35 +23,36 @@ type DiscordPayload = {
   ];
 };
 
-function httpUrl(value: string) {
-  const url = new URL(value);
-  if (
-    !["http:", "https:"].includes(url.protocol) ||
-    url.username ||
-    url.password
-  ) {
-    throw new Error(
-      "Monitor URLs must use HTTP or HTTPS without embedded credentials."
-    );
-  }
-  return url;
-}
+class ConfigurationError extends Error {}
 
 function configuration(env: NodeJS.ProcessEnv) {
   const required = (name: string) => {
     const value = env[name]?.trim();
-    if (!value) throw new Error(`Missing or blank ${name}.`);
+    if (!value) throw new ConfigurationError(`Missing or blank ${name}.`);
     return value;
+  };
+  const requiredUrl = (name: string) => {
+    const url = URL.parse(required(name));
+    if (
+      !url ||
+      !["http:", "https:"].includes(url.protocol) ||
+      url.username ||
+      url.password
+    )
+      throw new ConfigurationError(
+        `${name} must use HTTP or HTTPS without embedded credentials.`
+      );
+    return url;
   };
   const environment = env.RAILWAY_ENVIRONMENT_NAME;
   if (environment !== undefined && !environment.trim())
-    throw new Error("RAILWAY_ENVIRONMENT_NAME must not be blank.");
+    throw new ConfigurationError("RAILWAY_ENVIRONMENT_NAME must not be blank.");
   const runtimeId =
     env.RAILWAY_ENVIRONMENT_ID === undefined
       ? undefined
       : required("RAILWAY_ENVIRONMENT_ID");
   if (runtimeId !== undefined && environment === undefined)
-    throw new Error(
+    throw new ConfigurationError(
       "RAILWAY_ENVIRONMENT_NAME is required when RAILWAY_ENVIRONMENT_ID is set."
     );
   const preview = environment !== undefined && environment !== "production";
@@ -59,11 +60,11 @@ function configuration(env: NodeJS.ProcessEnv) {
     env.MONITOR_NAME === undefined ? "Indexer" : required("MONITOR_NAME");
   const name = preview ? `${project} / ${environment}` : project;
   if (name.length > 1024)
-    throw new Error(
+    throw new ConfigurationError(
       "The monitor project/environment label must fit within 1024 characters."
     );
-  const webhookUrl = httpUrl(
-    required(preview ? "DISCORD_WEBHOOK_URL_PREVIEW" : "DISCORD_WEBHOOK_URL")
+  const webhookUrl = requiredUrl(
+    preview ? "DISCORD_WEBHOOK_URL_PREVIEW" : "DISCORD_WEBHOOK_URL"
   );
   webhookUrl.searchParams.set("wait", "true");
   const cooldown = env.MONITOR_COOLDOWN_MINUTES ?? "60";
@@ -75,17 +76,17 @@ function configuration(env: NodeJS.ProcessEnv) {
     minutes < 1 ||
     !Number.isSafeInteger(cooldownMs)
   ) {
-    throw new Error(
+    throw new ConfigurationError(
       "MONITOR_COOLDOWN_MINUTES must be positive and fit a safe millisecond duration."
     );
   }
   return {
-    metricsUrl: httpUrl(required("INDEXER_METRICS_URL")).href,
+    metricsUrl: requiredUrl("INDEXER_METRICS_URL").href,
     webhookUrl: webhookUrl.href,
     name,
     cooldownMs,
     bucket: required("BUCKET"),
-    endpoint: httpUrl(required("ENDPOINT")).href,
+    endpoint: requiredUrl("ENDPOINT").href,
     region: required("REGION"),
     credentials: {
       accessKeyId: required("ACCESS_KEY_ID"),
@@ -172,8 +173,12 @@ async function main() {
   let settings: ReturnType<typeof configuration>;
   try {
     settings = configuration(process.env);
-  } catch {
-    fail("Invalid indexer monitor configuration.");
+  } catch (error) {
+    fail(
+      error instanceof ConfigurationError
+        ? `Invalid indexer monitor configuration. ${error.message}`
+        : "Invalid indexer monitor configuration."
+    );
     return;
   }
 

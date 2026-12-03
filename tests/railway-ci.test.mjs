@@ -602,7 +602,7 @@ test("automatic apply blocks existing main DB image transitions but permits norm
     },
     after: {
       type: "image",
-      image: "ghcr.io/railwayapp-templates/postgres-ssl:18@sha256:fixture",
+      image: "ghcr.io/railwayapp-templates/postgres-ssl:18",
     },
     severity: "safe",
     deployEffect: "deploy",

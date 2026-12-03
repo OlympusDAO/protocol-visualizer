@@ -15,16 +15,17 @@ consumers through the proxy.
 
 [`.railway/railway.ts`](../.railway/railway.ts) defines the whole project:
 all eight application services, both databases, both volumes, the snapshot and monitor-state buckets,
-production domains, and canvas groups. Database image pins live in that definition;
-main database image changes require the separately approved [production rebuild procedure](indexer-operations.md#database-major-version-rebuild).
-Volume names and production mount paths remain unchanged. IaC supplies service connections through Railway references.
+production domains, and canvas groups. The main database uses the PostgreSQL
+`:18` image tag. The cache database uses a digest-pinned image.
+Main database source-image changes require the separately approved [production rebuild procedure](indexer-operations.md#database-major-version-rebuild).
+IaC supplies service connections through Railway references.
 Provider URLs and operator secrets use `preserve()`; their values stay in Railway.
 Optional operator settings listed in `variables.ignore` remain outside IaC ownership.
 
 <!-- biome-ignore format: keep table cells unpadded -->
 | Resource | Role |
 | --- | --- |
-| `Postgres` / `destruction-volume` | Envio data and Hasura metadata |
+| `Postgres` / `postgres-volume` | Envio data and Hasura metadata |
 | `rpc-cache-postgres` / `rpc-cache-postgres-volume` | Independent RPC cache; PG18.6, preserved data |
 | `hasura` | Private GraphQL for the publisher and metadata API for the indexer |
 | `indexer` | Private Envio indexer |
@@ -47,10 +48,8 @@ See [Railway volume resizing](https://docs.railway.com/volumes/reference).
 This change does not reset the database or remove cached effects. Review the
 production plan and obtain approval before applying the resize.
 
-The detached legacy `postgres-volume` is no longer declared. The cache uses
-`rpc-cache-postgres-volume`. Removing the legacy declaration does not itself
-clean up the live detached volume; any deletion requires a separate reviewed
-operation. Preserve the attached database volumes during this capacity change.
+Attach the main `postgres-volume` at `/var/lib/postgresql/data`.
+Before applying, verify the plan reuses the volume attached to `Postgres`.
 
 ## Bootstrap and migration
 
@@ -149,12 +148,11 @@ API token, or webhook. Supply required secrets in Railway before deploying the s
 The RPC cache fails clearly at runtime when a required upstream value is absent.
 Builds and IaC evaluation do not need provider credentials.
 
-Configure each job's production service value `DISCORD_WEBHOOK_URL` and the
-copyable shared `DISCORD_WEBHOOK_URL_PREVIEW` once in the base environment.
-IaC preserves the production value and declares the preview reference; it does
-not create or seal either secret. The jobs choose at
-startup using Railway's actual environment name, so automatic PR deployments
-need no per-PR plan or apply. See [webhook isolation](discord-notifications.md).
+Configure the production shared `DISCORD_WEBHOOK_URL` for `indexer-monitor`
+and the existing production service values for the snapshot jobs. All three jobs
+use the copyable shared `DISCORD_WEBHOOK_URL_PREVIEW` in preview environments.
+The jobs choose at startup using Railway's actual environment name, so automatic
+PR deployments need no per-PR plan or apply. See [webhook setup](discord-notifications.md).
 Keep both URLs out of source and frontend variables. Initial IaC reference changes
 still use the reviewed native plan/apply procedure; setting existing variables
 in Railway's dashboard does not require a plan command.

@@ -11,6 +11,7 @@ const entrypoint = fileURLToPath(
 );
 const statePath = "/fixture-state/indexer-monitor/state.json";
 const minute = 60_000;
+const invalidConfiguration = "Invalid indexer monitor configuration.";
 const reachable = "Indexer monitor metrics reachable.\n";
 const unreachable = "Indexer monitor metrics unreachable.\n";
 const suppressed =
@@ -230,11 +231,16 @@ test("copied production settings use the runtime environment for webhook and lab
     ["POST /preview-webhook"]
   );
   remote.calls = [];
-  await run(t, remote, "Invalid indexer monitor configuration.", {
-    ...configured,
-    RAILWAY_ENVIRONMENT_ID: "fixture-preview",
-    RAILWAY_ENVIRONMENT_NAME: undefined,
-  });
+  await run(
+    t,
+    remote,
+    `${invalidConfiguration} RAILWAY_ENVIRONMENT_NAME is required when RAILWAY_ENVIRONMENT_ID is set.`,
+    {
+      ...configured,
+      RAILWAY_ENVIRONMENT_ID: "fixture-preview",
+      RAILWAY_ENVIRONMENT_NAME: undefined,
+    }
+  );
   assert.deepEqual(remote.calls, []);
   const { DISCORD_WEBHOOK_URL_PREVIEW: _, ...withoutPreview } = configured;
   for (const value of [
@@ -243,7 +249,10 @@ test("copied production settings use the runtime environment for webhook and lab
     "file:///fixture-secret",
     "http://user:fixture-secret@127.0.0.1/",
   ]) {
-    await run(t, remote, "Invalid indexer monitor configuration.", {
+    const reason = value
+      ? "DISCORD_WEBHOOK_URL_PREVIEW must use HTTP or HTTPS without embedded credentials."
+      : "Missing or blank DISCORD_WEBHOOK_URL_PREVIEW.";
+    await run(t, remote, `${invalidConfiguration} ${reason}`, {
       ...withoutPreview,
       DISCORD_WEBHOOK_URL_PREVIEW: value,
       RAILWAY_ENVIRONMENT_NAME: "protocol-indexer-pr-42",
@@ -261,7 +270,7 @@ test("missing and invalid configuration exit before any requests", async (t) => 
     const { stdout } = await run(
       t,
       remote,
-      "Invalid indexer monitor configuration.",
+      `${invalidConfiguration} Missing or blank ${name}.`,
       incomplete
     );
     assert.equal(stdout, "");
@@ -270,29 +279,42 @@ test("missing and invalid configuration exit before any requests", async (t) => 
     ["INDEXER_METRICS_URL", "file:///fixture-secret"],
     ["DISCORD_WEBHOOK_URL", "http://user:fixture-secret@127.0.0.1/"],
     ["ENDPOINT", "not a URL with fixture-secret"],
-    ["SECRET_ACCESS_KEY", " "],
-    ["MONITOR_NAME", " "],
-    ["RAILWAY_ENVIRONMENT_NAME", " "],
-    ["RAILWAY_ENVIRONMENT_ID", " "],
-    ["MONITOR_COOLDOWN_MINUTES", ""],
-    ["MONITOR_COOLDOWN_MINUTES", " "],
-    ["MONITOR_COOLDOWN_MINUTES", "0"],
-    ["MONITOR_COOLDOWN_MINUTES", "-1"],
-    ["MONITOR_COOLDOWN_MINUTES", "1.5"],
-    ["MONITOR_COOLDOWN_MINUTES", "NaN"],
-    ["MONITOR_COOLDOWN_MINUTES", "9007199254740992"],
-    ["MONITOR_COOLDOWN_MINUTES", "150119987580"],
   ]) {
     const { stdout } = await run(
       t,
       remote,
-      "Invalid indexer monitor configuration.",
-      {
-        ...remote.env,
-        [name]: value,
-      }
+      `${invalidConfiguration} ${name} must use HTTP or HTTPS without embedded credentials.`,
+      { ...remote.env, [name]: value }
     );
     assert.equal(stdout, "");
+  }
+  for (const [name, reason] of [
+    ["SECRET_ACCESS_KEY", "Missing or blank SECRET_ACCESS_KEY."],
+    ["MONITOR_NAME", "Missing or blank MONITOR_NAME."],
+    ["RAILWAY_ENVIRONMENT_NAME", "RAILWAY_ENVIRONMENT_NAME must not be blank."],
+    ["RAILWAY_ENVIRONMENT_ID", "Missing or blank RAILWAY_ENVIRONMENT_ID."],
+  ]) {
+    await run(t, remote, `${invalidConfiguration} ${reason}`, {
+      ...remote.env,
+      [name]: " ",
+    });
+  }
+  for (const value of [
+    "",
+    " ",
+    "0",
+    "-1",
+    "1.5",
+    "NaN",
+    "9007199254740992",
+    "150119987580",
+  ]) {
+    await run(
+      t,
+      remote,
+      `${invalidConfiguration} MONITOR_COOLDOWN_MINUTES must be positive and fit a safe millisecond duration.`,
+      { ...remote.env, MONITOR_COOLDOWN_MINUTES: value }
+    );
   }
   assert.deepEqual(remote.calls, []);
 });
@@ -506,7 +528,7 @@ test("Discord receives complete labels at the limit and rejects overflow before 
   const { stdout } = await run(
     t,
     remote,
-    "Invalid indexer monitor configuration."
+    `${invalidConfiguration} The monitor project/environment label must fit within 1024 characters.`
   );
   assert.equal(stdout, "");
   assert.deepEqual(remote.calls, []);

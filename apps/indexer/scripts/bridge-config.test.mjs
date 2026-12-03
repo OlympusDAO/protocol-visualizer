@@ -6,6 +6,9 @@ import {
   handleBridgeConfigurationEvent,
 } from "../src/events/bridge-config.ts";
 import { readPinnedBridgeConfiguration } from "../src/events/bridge-reads.ts";
+import { getBridgeConfiguration } from "../src/events/effects.ts";
+import { getPublicClient } from "../src/events/rpc.ts";
+import { makeEffectRuntime } from "./fixtures/effect-runtime.mjs";
 
 const address = `0x${"1".repeat(40)}`,
   router = `0x${"2".repeat(40)}`,
@@ -63,7 +66,7 @@ test("SVM trusted remotes retain bytes32 identifiers and use the SVM getter", as
     }
   );
   assert.equal(result.status, "success");
-  assert.equal(JSON.parse(result.value).routes[0].trustedRemote, remote);
+  assert.equal(result.configuration.routes[0].trustedRemote, remote);
   assert.ok(calls.includes("getTrustedRemoteSVM"));
   assert.ok(!calls.includes("getTrustedRemoteEVM"));
 });
@@ -103,7 +106,7 @@ test("pool configuration reads preserve opaque remote identifiers, unlimited lim
   };
   const result = await readPinnedBridgeConfiguration(rpc, input);
   assert.equal(result.status, "success");
-  const actual = JSON.parse(result.value);
+  const actual = result.configuration;
   assert.equal(actual.allowList, null);
   assert.equal(actual.routes[0].remoteToken, "0x1234");
   assert.deepEqual(actual.routes[0].outbound, {
@@ -126,6 +129,71 @@ test("pool configuration reads preserve opaque remote identifiers, unlimited lim
     input
   );
   assert.equal(unavailable.status, "unavailable");
+});
+
+test("bridge effects retry unknown router support and cache a confirmed false", async (t) => {
+  const chainId = 999967;
+  const rpcUrl = `ENVIO_RPC_URL_${chainId}`;
+  const { hash } = block(10);
+  const input = {
+    chainId,
+    address,
+    kind: "bridge",
+    blockNumber: 10n,
+    blockHash: hash,
+    selectors: ["124615329519749607"],
+  };
+  process.env[rpcUrl] = "http://127.0.0.1:1";
+  t.after(() => {
+    delete process.env[rpcUrl];
+  });
+  const client = getPublicClient(chainId);
+  t.mock.method(client, "getBlock", async () => ({ hash, timestamp: 256n }));
+  t.mock.method(client, "getCode", async () => "0x6000");
+  let routerCalls = 0;
+  t.mock.method(client, "readContract", async ({ functionName }) => {
+    switch (functionName) {
+      case "getRouter":
+        return router;
+      case "OHM":
+        return token;
+      case "getTrustedRemoteSVM":
+        return { remoteAddress: `0x${"ab".repeat(32)}`, isSet: true };
+      case "isChainSupported":
+        if (++routerCalls === 1)
+          throw new Error("historical state is not available");
+        return false;
+      default:
+        assert.fail(`Unexpected bridge read ${functionName}`);
+    }
+  });
+
+  let runtime = await makeEffectRuntime();
+  const first = await getBridgeConfiguration(runtime, input);
+  assert.equal(first.status, "success");
+  assert.equal(JSON.parse(first.value).routes[0].routerSupported, null);
+  await runtime.flush();
+  assert.equal(
+    runtime.rows.size,
+    1,
+    "only the successful bytecode effect persists"
+  );
+
+  runtime = await makeEffectRuntime({ rows: runtime.rows });
+  const second = await getBridgeConfiguration(runtime, input);
+  assert.equal(second.status, "success");
+  assert.equal(JSON.parse(second.value).routes[0].routerSupported, false);
+  await runtime.flush();
+  assert.equal(runtime.rows.size, 2, "confirmed bridge configuration persists");
+
+  runtime = await makeEffectRuntime({ rows: runtime.rows });
+  const cached = await getBridgeConfiguration(runtime, input);
+  assert.equal(cached.value, second.value);
+  assert.equal(
+    routerCalls,
+    2,
+    "the persisted false avoids another router call"
+  );
 });
 
 test("configuration events invalidate observations, deduplicate, preserve state on read failures, and recover after rollback", async () => {

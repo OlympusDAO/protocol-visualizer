@@ -75,7 +75,13 @@ export async function readPinnedBridgeConfiguration(
   },
   readCodeHash: (pin: BytecodePin) => Promise<Hex | undefined> = async (pin) =>
     keccak256((await client.getCode(pin)) ?? "0x")
-): Promise<BridgeReadResult> {
+): Promise<
+  | {
+      status: "success";
+      configuration: NonNullable<BridgeConfiguration["configuration"]>;
+    }
+  | Extract<BridgeReadResult, { status: "unavailable" }>
+> {
   try {
     const pin = {
       blockHash: input.blockHash as Hex,
@@ -231,7 +237,7 @@ export async function readPinnedBridgeConfiguration(
       routes,
       allowList,
     };
-    return { status: "success", value: JSON.stringify(configuration) };
+    return { status: "success", configuration };
   } catch (error) {
     rethrowTransientRpc(error);
     return {

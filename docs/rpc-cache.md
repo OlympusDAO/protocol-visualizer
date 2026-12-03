@@ -22,7 +22,8 @@ replace error messages with `RPC request failed`, discard provider text/object
 data, and preserve only validated hex revert bytes and numeric RPC codes. A fixed
 `historical state is not available` message preserves existing indexer fallback
 classification without forwarding provider text.
-Rebase/review that patch whenever upgrading eRPC. No cache behavior is patched.
+Review the local patches whenever upgrading eRPC. The null-cache patch skips
+raw JSON `null` results on writes and treats previously stored nulls as misses.
 
 Go 1.26.11, `golang.org/x/crypto` v0.58.0 and `golang.org/x/net` v0.62.0 are pinned
 security updates scoped to this service. The final image contains only the
@@ -93,6 +94,14 @@ finalized watermark remains safe if a provider later becomes unavailable.
 ## Persistent cache capacity and retention
 
 There are two persistent caches with separate databases and lifecycles. Envio's `cache: true` effects in `effects.ts` and `code-cache.ts` persist successful pinned observations in the indexer database. Canonical block hashes are part of pinned inputs, so observations at new blocks can create new entries even for the same contract. Rollbacks retain effect results; a process restart does not make this an in-memory cache. Unavailable/incomplete results explicitly disable effect caching. eRPC separately persists eligible finalized method/parameter responses in `rpc-cache-postgres`; its immutable policies have NULL expiry. Neither repository configuration defines a lifetime TTL or automatic capacity bound for these entries.
+
+Exhausted transient RPC retries fail the Envio effect. If the optional CCIP
+router support read returns an unexpected value or an error such as unavailable
+historical state, the bridge configuration still reports the other fields with
+`routerSupported: null` on the affected route. Envio skips writing that bridge
+result, so a later read of the same pinned block can retry. A confirmed `true`
+or `false` is eligible for caching. The bridge effect uses a new cache name to
+avoid reusing prior partial results.
 
 Use the existing `pnpm inspect:indexer:metrics` effect/progress metrics and private `pnpm inspect:rpc-cache:metrics` hit/miss/upstream counters to relate new work to cache activity. Counters measure requests, not disk bytes. Track Railway volume usage and PostgreSQL database/relation sizes for **both** databases over the same intervals, together with progress and unique-block workload. Existing production capacities are preserved when above the requested 20,000 MB minimum; that minimum is not a retention guarantee or a measured lifetime estimate. No observed growth rate is established by this change.
 

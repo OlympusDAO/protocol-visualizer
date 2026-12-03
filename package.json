@@ -63,7 +63,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.3",
-    "@types/node": "24.19.2",
+    "@types/node": "26.6.11",
     "@typescript/typescript6": "6.0.2",
     "railway": "3.16.0",
     "semver": "^7.8.5",

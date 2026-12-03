@@ -41,6 +41,9 @@ RUN apt-get update \
         libpython3.10-minimal \
         libpython3.10-stdlib \
         libsmartcols1 \
+        libsasl2-2 \
+        libsasl2-modules \
+        libsasl2-modules-db \
         libsqlite3-0 \
         libssh-4 \
         libssl3 \

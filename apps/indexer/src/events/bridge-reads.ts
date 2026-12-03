@@ -1,13 +1,13 @@
-import { rethrowTransientRpc } from "./rpc";
-import { keccak256, type Abi, type Address, type Hex } from "viem";
+import { type Abi, type Address, type Hex, keccak256 } from "viem";
+import externalChains from "../../../../packages/protocol-config/ccip-external-chains.json";
 import type {
   BridgeConfiguration,
   BridgeRateLimit,
   BridgeRoute,
 } from "../../../../packages/snapshot-artifacts/src/index";
 import type { BridgeReadResult } from "./bridge-config";
-import externalChains from "../../../../packages/protocol-config/ccip-external-chains.json";
-import { emptyCodeHash, type BytecodePin } from "./code-cache";
+import { type BytecodePin, emptyCodeHash } from "./code-cache";
+import { rethrowTransientRpc } from "./rpc";
 
 type Client = {
   getBlock: (input: { blockNumber: bigint }) => Promise<{ hash: Hex | null }>;
@@ -75,7 +75,13 @@ export async function readPinnedBridgeConfiguration(
   },
   readCodeHash: (pin: BytecodePin) => Promise<Hex | undefined> = async (pin) =>
     keccak256((await client.getCode(pin)) ?? "0x")
-): Promise<BridgeReadResult> {
+): Promise<
+  | {
+      status: "success";
+      configuration: NonNullable<BridgeConfiguration["configuration"]>;
+    }
+  | Extract<BridgeReadResult, { status: "unavailable" }>
+> {
   try {
     const pin = {
       blockHash: input.blockHash as Hex,
@@ -231,7 +237,7 @@ export async function readPinnedBridgeConfiguration(
       routes,
       allowList,
     };
-    return { status: "success", value: JSON.stringify(configuration) };
+    return { status: "success", configuration };
   } catch (error) {
     rethrowTransientRpc(error);
     return {

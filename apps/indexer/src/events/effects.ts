@@ -10,9 +10,9 @@ import type { ProcessedContractData } from "../services/contracts/types";
 import type { BridgeReadResult } from "./bridge-config";
 import { readPinnedBridgeConfiguration } from "./bridge-reads";
 import {
+  type CanonicalBlockReader,
   CanonicalObservationChanged,
   withCanonicalObservation,
-  type CanonicalBlockReader,
 } from "./canonical-observation";
 import { emptyCodeHash, getBytecodeHash } from "./code-cache";
 import {
@@ -553,7 +553,8 @@ export async function getModuleDependencies(
 const readBridgeConfigurationEffect = createEffect(
   {
     crossChain: true,
-    name: "readBridgeConfiguration",
+    // Earlier entries may contain unknown router support after an RPC failure.
+    name: "readBridgeConfigurationV2",
     input: {
       chainId: S.number,
       address: S.address,
@@ -576,8 +577,20 @@ const readBridgeConfigurationEffect = createEffect(
       input,
       (pin) => getBytecodeHash(context, input.chainId, pin)
     );
-    if (result.status === "unavailable") context.cache = false;
-    return result;
+    if (result.status === "unavailable") {
+      context.cache = false;
+      return result;
+    }
+    if (
+      result.configuration.routes.some(
+        (route) => route.routerSupported === null
+      )
+    )
+      context.cache = false;
+    return {
+      status: result.status,
+      value: JSON.stringify(result.configuration),
+    };
   }
 );
 

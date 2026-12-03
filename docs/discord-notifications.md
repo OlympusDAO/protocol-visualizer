@@ -9,10 +9,11 @@ Missing or blank selected values log an error and fail
 pre-deploy validation and startup before network requests or storage access.
 
 Set `DISCORD_WEBHOOK_URL` in the production environment's Shared Variables for
-`indexer-monitor`. IaC declares that reference in production. For
-`snapshot-publisher` and `snapshot-monitor`, IaC preserves each production
-service's value or reference. To keep a service-level secret out of PR
-environments, use [Railway's sealed variables](https://docs.railway.com/variables#sealed-variables).
+`indexer-monitor` and seal the shared value before creating PR environments.
+IaC declares that reference in production. For `snapshot-publisher` and
+`snapshot-monitor`, IaC preserves each production service's value or reference.
+Seal any service-level production value too. Railway excludes sealed values
+when it copies environments. See [Railway's sealed variables](https://docs.railway.com/variables#sealed-variables).
 
 All three jobs use the shared `DISCORD_WEBHOOK_URL_PREVIEW` in previews. Keep the
 preview value copyable for automatic PR deployments. Runtime selection works

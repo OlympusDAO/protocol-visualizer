@@ -41,10 +41,8 @@ export default defineRailway((ctx) => {
       allowOnlineResize: true,
       alerts: { usage: { "80": {}, "95": {}, "100": {} } },
     });
-  // Prepare the approved main-DB rebuild on PG18.6; live reset remains separate.
   const envioDatabase = database("Postgres", "postgres", {
-    image:
-      "ghcr.io/railwayapp-templates/postgres-ssl:18@sha256:4fc833b43d2aaf6ecc9b18615f5533602b723a32d0e2efe2dae8ca0f7217c863",
+    image: "ghcr.io/railwayapp-templates/postgres-ssl:18",
     output: "DATABASE_URL",
     defaultMountPath: "/var/lib/postgresql/data",
     region: "us-west2",
@@ -53,7 +51,7 @@ export default defineRailway((ctx) => {
   envioDatabase.networking = {
     privateNetworkEndpoint: "postgres",
   };
-  const envioData = databaseVolume("destruction-volume");
+  const envioData = databaseVolume("postgres-volume");
   const cacheDatabase = database("rpc-cache-postgres", "postgres", {
     image:
       "ghcr.io/railwayapp-templates/postgres-ssl:18@sha256:4fc833b43d2aaf6ecc9b18615f5533602b723a32d0e2efe2dae8ca0f7217c863",
@@ -234,7 +232,9 @@ export default defineRailway((ctx) => {
       ACCESS_KEY_ID: ref(monitorState, "ACCESS_KEY_ID"),
       SECRET_ACCESS_KEY: ref(monitorState, "SECRET_ACCESS_KEY"),
       INDEXER_METRICS_URL: indexerMetricsUrl,
-      DISCORD_WEBHOOK_URL: preserve(),
+      ...(production && {
+        DISCORD_WEBHOOK_URL: ctx.shared.DISCORD_WEBHOOK_URL,
+      }),
       DISCORD_WEBHOOK_URL_PREVIEW: ctx.shared.DISCORD_WEBHOOK_URL_PREVIEW,
       MONITOR_NAME: "Visualizer",
       MONITOR_COOLDOWN_MINUTES: preserve(),

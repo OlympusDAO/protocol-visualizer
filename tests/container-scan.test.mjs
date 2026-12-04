@@ -159,7 +159,7 @@ test("offline SDK production/preview inventory covers actual refs without Railwa
   const production = await runtimeImageInventory("production");
   const preview = await runtimeImageInventory("preview");
   assert.deepEqual(preview, production);
-  assert.equal(production.length, 4);
+  assert.equal(production.length, 5);
   const { resources } = await defineInfrastructure(
     createRailwayContext({ environment: "production" })
   );
@@ -179,9 +179,16 @@ test("offline SDK production/preview inventory covers actual refs without Railwa
     };
     assert.throws(() => imageInventory([invalid], ""), /owned image build/);
   }
+  const providers = production.filter((row) => row.kind === "provider");
   assert.deepEqual(
-    production.find((row) => row.kind === "provider").resources.sort(),
-    ["Postgres", "rpc-cache-postgres"]
+    Object.fromEntries(
+      providers.map((row) => [row.resources[0], row.reference])
+    ),
+    {
+      Postgres: "ghcr.io/railwayapp-templates/postgres-ssl:18",
+      "rpc-cache-postgres":
+        "ghcr.io/railwayapp-templates/postgres-ssl:18@sha256:4fc833b43d2aaf6ecc9b18615f5533602b723a32d0e2efe2dae8ca0f7217c863",
+    }
   );
   const { services } = parse(readFileSync("docker-compose.yml", "utf8"), {
     merge: true,
@@ -191,14 +198,12 @@ test("offline SDK production/preview inventory covers actual refs without Railwa
       .map((service) => service.image)
       .filter(Boolean)
   );
-  expected.add(production.find((row) => row.kind === "provider").reference);
+  for (const { reference } of providers) expected.add(reference);
   assert.deepEqual(new Set(production.map((row) => row.reference)), expected);
-  const reference = production.find((row) => row.kind === "provider").reference;
   assert.equal(imageInventory([redis("cache")], "")[0].kind, "owned");
   const providerRepo = "ghcr.io/railwayapp-templates/postgres-ssl";
   for (const ref of [
-    reference,
-    `${providerRepo}:18`,
+    ...providers.map((row) => row.reference),
     `${providerRepo}@sha256:${"ab".repeat(32)}`,
   ]) {
     assert.equal(
@@ -335,23 +340,23 @@ test("provider native reporting is remote/advisory, but execution errors fail", 
     TRIVY_FORMAT: "json",
   });
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(f.calls().filter((c) => c[0] === "trivy").length, 1);
   assert(result.stdout.includes("Validation finished (exit 0); evidence:"));
-  const scan = f.calls().find((c) => c[0] === "trivy");
-  for (const [flag, value] of [
-    ["--image-src", "remote"],
-    ["--format", "table"],
-    ["--scanners", "vuln"],
-    ["--exit-code", "0"],
-  ])
-    assert.equal(scan[scan.indexOf(flag) + 1], value);
-  assert(scan.includes("--ignore-unfixed=false"));
-  assert(!scan.includes("--image-config-scanners"));
-  assert(
-    scan
-      .at(-1)
-      .startsWith("ghcr.io/railwayapp-templates/postgres-ssl:18@sha256:")
-  );
+  const scans = f.calls().filter((call) => call[0] === "trivy");
+  assert.deepEqual(scans.map((scan) => scan.at(-1)).sort(), [
+    "ghcr.io/railwayapp-templates/postgres-ssl:18",
+    "ghcr.io/railwayapp-templates/postgres-ssl:18@sha256:4fc833b43d2aaf6ecc9b18615f5533602b723a32d0e2efe2dae8ca0f7217c863",
+  ]);
+  for (const scan of scans) {
+    for (const [flag, value] of [
+      ["--image-src", "remote"],
+      ["--format", "table"],
+      ["--scanners", "vuln"],
+      ["--exit-code", "0"],
+    ])
+      assert.equal(scan[scan.indexOf(flag) + 1], value);
+    assert(scan.includes("--ignore-unfixed=false"));
+    assert(!scan.includes("--image-config-scanners"));
+  }
   const failure = fixture(t);
   assert.equal(
     failure.run("scripts/scan-runtime-images.mjs", ["--provider"], {

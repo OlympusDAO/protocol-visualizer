@@ -7,10 +7,10 @@ operator secrets stay in Railway through `preserve()`; optional overrides remain
 outside IaC ownership. Configure and verify the cache before routing consumers.
 IaC sets `rpc-cache.RPC_CACHE_DATABASE_URL` to a reference to
 `rpc-cache-postgres.DATABASE_URL`, matching the indexer's database linkage.
-Set and seal `DISCORD_WEBHOOK_URL` on each production Discord service. Add the
-separate `DISCORD_WEBHOOK_URL_PREVIEW` value in Project Settings → Shared Variables.
-IaC preserves the production service value and declares the preview reference;
-each job selects its webhook at runtime. See
+Set the production shared variable `DISCORD_WEBHOOK_URL` for `indexer-monitor`.
+IaC preserves the snapshot jobs' production service values. Set the shared
+`DISCORD_WEBHOOK_URL_PREVIEW` for all three jobs. Each job selects its webhook at
+runtime. See
 [setup and PR isolation](../docs/discord-notifications.md). Do not commit webhook URLs.
 
 Both `Postgres` and `rpc-cache-postgres` use the create-only password policy in
@@ -35,8 +35,8 @@ database must keep automatic apply blocked until that prerequisite is complete.
 Both database volumes target 20,000 MB in production and previews. Existing
 larger capacities are retained: the requested capacity is the greater of
 20,000 MB and the live volume capacity. Plans can grow smaller volumes without
-requesting a shrink or data migration. The cache volume is
-`rpc-cache-postgres-volume`; the detached legacy `postgres-volume` is not declared.
+requesting a shrink or data migration. The main database uses `postgres-volume`.
+The cache uses `rpc-cache-postgres-volume`.
 
 Main database source-image changes are blocked from automatic apply. The
 [production rebuild procedure](../docs/indexer-operations.md#database-major-version-rebuild) requires separate approval;

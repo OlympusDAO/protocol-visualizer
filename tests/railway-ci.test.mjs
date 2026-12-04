@@ -602,7 +602,7 @@ test("automatic apply blocks existing main DB image transitions but permits norm
     },
     after: {
       type: "image",
-      image: "ghcr.io/railwayapp-templates/postgres-ssl:18@sha256:fixture",
+      image: "ghcr.io/railwayapp-templates/postgres-ssl:18",
     },
     severity: "safe",
     deployEffect: "deploy",
@@ -636,6 +636,28 @@ test("automatic apply blocks existing main DB image transitions but permits norm
     await assert.rejects(verifyPlan({ changeSet }), /saved plan/i);
   await assert.rejects(verifyPlan({ kind: "unknown" }), /saved plan/i);
   await assert.rejects(verifyPlan({ version: 2 }), /saved plan/i);
+});
+
+test("automatic apply requires production bucket instances to be provisioned separately", async () => {
+  const bucket = { address: "bucket.monitor-state", severity: "safe" };
+  await assert.rejects(
+    verifyPlan({
+      changeSet: {
+        version: 1,
+        changes: [{ ...bucket, kind: "resource.create" }],
+      },
+    }),
+    /blocked for bucket\.monitor-state\. Provision its bucket instance/
+  );
+  await verifyPlan({
+    changeSet: {
+      version: 1,
+      changes: [
+        { ...bucket, kind: "resource.update" },
+        { address: "service.indexer-monitor", kind: "resource.create" },
+      ],
+    },
+  });
 });
 
 test("production apply rejects an older queued release after master advances", async () => {

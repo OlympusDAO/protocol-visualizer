@@ -116,8 +116,8 @@ the root Turbo commands already cover every workspace with that role.
 Set the optional `MONITOR_COOLDOWN_MINUTES` on the
 monitor service to change its 60-minute default. Use a positive whole number
 of minutes that converts safely to milliseconds. Startup validates configuration
-before any network requests. Invalid values cause exit status `1` with a fixed
-diagnostic.
+before any network requests. Missing or invalid settings cause exit status `1`.
+The startup log identifies the setting without printing its value.
 
 The job stores alert state in `indexer-monitor/state.json`, separate from
 snapshot state. A successful Discord outage delivery starts the configured
@@ -221,7 +221,7 @@ An ordinary restart does not make those schemas compatible.
 ### Inventory and recovery
 
 Record the exact project/environment, main `Postgres` service and attached
-`destruction-volume` identity, image/revision, configuration, effective mount and
+`postgres-volume` identity, image/revision, configuration, effective mount and
 `PGDATA`. Mark `rpc-cache-postgres` and its volume explicitly outside the reset
 target. Secure a consistent main database backup/snapshot and verify recovery
 through its compatible image/configuration or another full rebuild. Image

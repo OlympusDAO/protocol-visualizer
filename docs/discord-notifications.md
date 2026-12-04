@@ -8,17 +8,16 @@ environment name requires `DISCORD_WEBHOOK_URL_PREVIEW`.
 Missing or blank selected values log an error and fail
 pre-deploy validation and startup before network requests or storage access.
 
-Set each job's production service value and shared preview reference once in the
-base environment, including for the indexer monitor. Automatic PR deployments copy the preview
-reference; runtime selection does not require a plan or apply for each PR.
-IaC preserves `DISCORD_WEBHOOK_URL` and declares the shared preview reference.
-Seal the production service value so it is not copied:
-see [Railway's sealed-variable rules](https://docs.railway.com/variables#sealed-variables).
-Keep the preview value copyable. If a production value is currently a shared
-reference, an operator must replace it with a service-level secret before
-sealing and review the old shared secret separately. `preserve()` retains an
-existing alias until that migration; it neither converts nor seals it. This
-setup avoids creating a production shared alias that a PR clone must resolve.
+Set `DISCORD_WEBHOOK_URL` in the production environment's Shared Variables for
+`indexer-monitor` and seal the shared value before creating PR environments.
+IaC declares that reference in production. For `snapshot-publisher` and
+`snapshot-monitor`, IaC preserves each production service's value or reference.
+Seal any service-level production value too. Railway excludes sealed values
+when it copies environments. See [Railway's sealed variables](https://docs.railway.com/variables#sealed-variables).
+
+All three jobs use the shared `DISCORD_WEBHOOK_URL_PREVIEW` in previews. Keep the
+preview value copyable for automatic PR deployments. Runtime selection works
+without a plan or apply for each PR.
 
 Production notifications omit the Railway environment label. Other environments
 retain their name. This applies to indexer alerts, snapshot summaries, indexing

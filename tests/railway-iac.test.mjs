@@ -60,7 +60,7 @@ test("whole-project IaC retains storage and wires services without embedding sec
       "service.snapshot-gateway",
       "service.snapshot-monitor",
       "service.snapshot-publisher",
-      "volume.destruction-volume",
+      "volume.postgres-volume",
       "volume.rpc-cache-postgres-volume",
     ]);
     const get = (name) => resources.find((r) => r.name === name);
@@ -117,7 +117,7 @@ test("whole-project IaC retains storage and wires services without embedding sec
     }
     assert.equal(
       get("Postgres").image,
-      "ghcr.io/railwayapp-templates/postgres-ssl:18@sha256:4fc833b43d2aaf6ecc9b18615f5533602b723a32d0e2efe2dae8ca0f7217c863"
+      "ghcr.io/railwayapp-templates/postgres-ssl:18"
     );
     assert.equal(
       get("rpc-cache-postgres").image,
@@ -135,9 +135,9 @@ test("whole-project IaC retains storage and wires services without embedding sec
         { type: "preserve" },
         `${name} must retain create-time generation without requesting password updates`
       );
-    assert.equal(get("destruction-volume").config.sizeMB, 20000);
-    assert.equal(get("destruction-volume").config.allowOnlineResize, true);
-    assert.equal(get("destruction-volume").config.region, "us-west2");
+    assert.equal(get("postgres-volume").config.sizeMB, 20000);
+    assert.equal(get("postgres-volume").config.allowOnlineResize, true);
+    assert.equal(get("postgres-volume").config.region, "us-west2");
     assert.equal(get("rpc-cache-postgres-volume").config.sizeMB, 20000);
     assert.equal(get("storage").config.region, "sjc");
     for (const node of resources.filter((r) => r.type === "service")) {
@@ -293,7 +293,12 @@ test("indexer monitor schedules one private metrics job with a dedicated state b
         value:
           "http://${{indexer.RAILWAY_PRIVATE_DOMAIN}}:${{indexer.PORT}}/metrics",
       },
-      DISCORD_WEBHOOK_URL: { type: "preserve" },
+      ...(environment === "production" && {
+        DISCORD_WEBHOOK_URL: {
+          type: "sharedReference",
+          name: "DISCORD_WEBHOOK_URL",
+        },
+      }),
       DISCORD_WEBHOOK_URL_PREVIEW: {
         type: "sharedReference",
         name: "DISCORD_WEBHOOK_URL_PREVIEW",
@@ -317,9 +322,10 @@ test("indexer monitor schedules one private metrics job with a dedicated state b
       "snapshot-publisher",
     ]) {
       const service = resources.find((node) => node.name === name);
-      assert.deepEqual(service.variables.DISCORD_WEBHOOK_URL, {
-        type: "preserve",
-      });
+      if (service !== monitor)
+        assert.deepEqual(service.variables.DISCORD_WEBHOOK_URL, {
+          type: "preserve",
+        });
       assert.deepEqual(service.variables.DISCORD_WEBHOOK_URL_PREVIEW, {
         type: "sharedReference",
         name: "DISCORD_WEBHOOK_URL_PREVIEW",
@@ -650,7 +656,7 @@ test("database planning preserves larger volumes and rejects incomplete lookups"
     );
     fixture(
       response(["Postgres", "rpc-cache-postgres"], false, [
-        ["destruction-volume", 10000],
+        ["postgres-volume", 10000],
         ["rpc-cache-postgres-volume", 50000],
       ])
     );
@@ -666,7 +672,7 @@ test("database planning preserves larger volumes and rejects incomplete lookups"
       assert.deepEqual(
         volumes.map((resource) => [resource.name, resource.config.sizeMB]),
         [
-          ["destruction-volume", 20000],
+          ["postgres-volume", 20000],
           ["rpc-cache-postgres-volume", 50000],
         ]
       );
@@ -676,11 +682,11 @@ test("database planning preserves larger volumes and rejects incomplete lookups"
       response([null]),
       response([""]),
       response(["Postgres"], false, [["", 50000]]),
-      response(["Postgres"], false, [["destruction-volume", null]]),
-      response(["Postgres"], false, [["destruction-volume", 0]]),
+      response(["Postgres"], false, [["postgres-volume", null]]),
+      response(["Postgres"], false, [["postgres-volume", 0]]),
       response(["Postgres"], false, [
-        ["destruction-volume", 10000],
-        ["destruction-volume", 50000],
+        ["postgres-volume", 10000],
+        ["postgres-volume", 50000],
       ]),
       {
         data: {

@@ -34,7 +34,9 @@ or verify that a PostgreSQL role rotation has been completed.
 Automatic release requires the cache database and both bucket instances to be
 provisioned first. The base stage converges, then CI uploads the exact merged
 source to `rpc-cache` and requires its active `/release-health` deployment
-before applying applications. Existing `*` ownership requires separate Railway
+before applying applications. The first successful probe checks storage and all
+nine archive routes; later HTTP 204 responses confirm that activation check,
+not fresh runtime health. Existing `*` ownership requires separate Railway
 migration before applying named partials; do not remove or rename resources to
 work around that limitation.
 

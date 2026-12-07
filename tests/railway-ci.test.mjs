@@ -832,7 +832,10 @@ async function checkNativeApplyResult(result, options = {}) {
         };
       },
     };
-    await releaseModule(sandbox)[operation](sandbox);
+    await releaseModule(sandbox)[operation]({
+      ...sandbox,
+      ...(operation === "apply" && { base: true }),
+    });
     assert.equal(logs.length, 1);
   } catch (failure) {
     assert(!failure.message.includes(privateMarker));
@@ -861,6 +864,42 @@ test("native CI apply requires applied/noop result and every change, never exit 
     changes: [{ status: "applied" }, { status: "noop" }],
   });
   await checkNativeApplyResult({ status: "noop", changes: [] });
+  const plannedChanges = JSON.stringify({
+    changeSet: {
+      changes: [
+        {
+          kind: "resource.update",
+          address: "service.fixture",
+          field: "deploy",
+        },
+        {
+          kind: "resource.update",
+          address: "service.fixture",
+          field: "source",
+        },
+      ],
+    },
+  });
+  // Railway may combine multiple planned field changes in one receipt.
+  await checkNativeApplyResult(
+    { status: "applied", changes: [{ status: "applied" }] },
+    { savedPlan: plannedChanges }
+  );
+  await assert.rejects(
+    checkNativeApplyResult(
+      { status: "applied", changes: [] },
+      { savedPlan: plannedChanges }
+    ),
+    /did not report applied\/noop/
+  );
+  await assert.rejects(
+    checkNativeApplyResult({
+      status: "applied",
+      changes: [{ status: "applied" }],
+      diagnostics: [{ severity: "error" }],
+    }),
+    /did not report applied\/noop/
+  );
   await assert.rejects(
     checkNativeApplyResult({
       status: "noop",
@@ -1003,11 +1042,17 @@ test("the release admits only the healthy deployment from the exact cache source
     environmentId = "fixture-env",
     unavailable = false,
     activeUnavailable = false,
+    lateSuccess = false,
+    neverActive = false,
   } = {}) {
     const calls = [];
     let polled = false;
+    let inactiveSnapshotReturned = false;
+    let activeSnapshotReturned = false;
+    let now = 0;
     const sandbox = {
       context: { repo: {}, sha: "exact-merge" },
+      Date: { now: () => now },
       github: {
         rest: {
           repos: {
@@ -1025,12 +1070,17 @@ test("the release admits only the healthy deployment from the exact cache source
         },
         umask() {},
       },
-      setTimeout(resolve) {
+      setTimeout(resolve, delay) {
+        now += delay;
         resolve();
       },
       core: {
         info() {},
         setOutput(key, value) {
+          assert(
+            activeSnapshotReturned,
+            "deployment must be active before publishing its ID"
+          );
           calls.push([key, value]);
         },
       },
@@ -1081,19 +1131,23 @@ test("the release admits only the healthy deployment from the exact cache source
               };
             }
             assert.equal(args[0], "api");
-            if (unavailable && args[1].includes("deployment(id:")) {
+            const deploymentQuery = args[1].includes("deployment(id:");
+            if (deploymentQuery)
+              assert.deepEqual(
+                JSON.parse(args[args.indexOf("--variables") + 1]),
+                { id: "uploaded-cache" }
+              );
+            if (unavailable && deploymentQuery) {
               unavailable = false;
               return { status: 1 };
             }
-            if (
-              activeUnavailable &&
-              polled &&
-              !args[1].includes("deployment(id:")
-            ) {
+            if (activeUnavailable && polled && !deploymentQuery) {
               activeUnavailable = false;
               return { status: 1 };
             }
-            const data = args[1].includes("deployment(id:")
+            const deploymentActive =
+              polled && inactiveSnapshotReturned && !neverActive;
+            const data = deploymentQuery
               ? {
                   deployment: {
                     id: "uploaded-cache",
@@ -1105,10 +1159,14 @@ test("the release admits only the healthy deployment from the exact cache source
               : cacheSnapshot(
                   "fixture-project",
                   "fixture-env",
-                  polled ? "uploaded-cache" : "old-cache",
+                  deploymentActive ? "uploaded-cache" : "old-cache",
                   healthcheckPath
                 );
             if (data.deployment) polled = true;
+            else if (deploymentActive) {
+              activeSnapshotReturned = true;
+              if (lateSuccess) now += 15 * 60_000;
+            } else if (polled) inactiveSnapshotReturned = true;
             return { status: 0, stdout: JSON.stringify({ data }) };
           },
         };
@@ -1136,6 +1194,14 @@ test("the release admits only the healthy deployment from the exact cache source
     deploy({ environmentId: "wrong-env" }),
     /deployment identity/
   );
+  await assert.rejects(
+    deploy({ lateSuccess: true }),
+    /Timed out waiting for the merged cache deployment/
+  );
+  await assert.rejects(
+    deploy({ neverActive: true }),
+    /Timed out waiting for the merged cache deployment/
+  );
 });
 
 async function stagedApply(stage, options = {}) {
@@ -1146,6 +1212,8 @@ async function stagedApply(stage, options = {}) {
     activeCache = "verified-cache",
     nonconvergent = false,
     stagedChanges = null,
+    disableWaitDuringPlan = false,
+    replaceAfterCache = false,
   } = options;
   const calls = [];
   const change = {
@@ -1154,12 +1222,17 @@ async function stagedApply(stage, options = {}) {
     field: "deploy",
   };
   let changes = [change];
+  let cacheReplaced = false;
   const sandbox = {
     context: { repo: {}, sha: "exact-merge" },
     github: {
       rest: {
         repos: {
-          getBranch: async () => ({ data: { commit: { sha: "exact-merge" } } }),
+          getBranch: async () => {
+            if (replaceAfterCache && calls.includes("cache"))
+              cacheReplaced = true;
+            return { data: { commit: { sha: "exact-merge" } } };
+          },
         },
       },
     },
@@ -1215,7 +1288,12 @@ async function stagedApply(stage, options = {}) {
                           indexer: {
                             source: {
                               repo: "OlympusDAO/protocol-visualizer",
-                              checkSuites,
+                              checkSuites:
+                                checkSuites &&
+                                !(
+                                  disableWaitDuringPlan &&
+                                  calls.includes("plan")
+                                ),
                             },
                           },
                         },
@@ -1238,7 +1316,7 @@ async function stagedApply(stage, options = {}) {
                 data: cacheSnapshot(
                   "fixture-project",
                   "fixture-env",
-                  activeCache
+                  cacheReplaced ? "superseded" : activeCache
                 ),
               }),
             };
@@ -1288,6 +1366,7 @@ test("native staged release requires converged base, bucket instances, and activ
     "ownership",
     "inventory",
     "plan",
+    "inventory",
     "apply",
     "plan",
     "inventory",
@@ -1295,6 +1374,7 @@ test("native staged release requires converged base, bucket instances, and activ
   assert.deepEqual(await stagedApply("applications"), [
     "plan",
     "inventory",
+    "cache",
     "cache",
     "apply",
     "plan",
@@ -1304,11 +1384,28 @@ test("native staged release requires converged base, bucket instances, and activ
     assert.deepEqual(error.calls, ["ownership"]);
     return true;
   });
+  await assert.rejects(
+    stagedApply("base", { disableWaitDuringPlan: true }),
+    (error) => {
+      assert.match(error.message, /Wait for CI/);
+      assert(!error.calls.includes("apply"));
+      return true;
+    }
+  );
+  await assert.rejects(
+    stagedApply("base", { missingBucket: true }),
+    (error) => {
+      assert.match(error.message, /bucket instance/);
+      assert(!error.calls.includes("apply"));
+      return true;
+    }
+  );
   for (const [options, reason] of [
     [{ missingBucket: true }, /bucket instance/],
     [{ checkSuites: false }, /Wait for CI/],
     [{ stagedChanges: 1 }, /staged changes/],
     [{ activeCache: "superseded" }, /no longer active/],
+    [{ replaceAfterCache: true }, /no longer active/],
   ]) {
     await assert.rejects(stagedApply("applications", options), (error) => {
       assert.match(error.message, reason);

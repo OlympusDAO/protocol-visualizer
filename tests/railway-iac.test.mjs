@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join, matchesGlob } from "node:path";
 import { test } from "node:test";
 import { createRailwayContext } from "railway/iac";
+import { parse } from "yaml";
 import defineBase, { partial as basePartial } from "../.railway/base.ts";
 import {
   existingResources,
@@ -829,20 +830,27 @@ test("named stages partition the complete infrastructure and use native cross-pa
 });
 
 test("release health probes exactly the indexed start blocks", () => {
+  const { chains } = parse(readFileSync("apps/indexer/config.yaml", "utf8"));
   const expected = Object.fromEntries(
-    [
-      ...readFileSync("apps/indexer/config.yaml", "utf8").matchAll(
-        /^ {2}- id: (\d+)\n {4}start_block: (\d+)$/gm
-      ),
-    ].map((match) => [match[1], Number(match[2])])
+    chains.map(({ id, start_block }) => [id, start_block])
   );
   const code = readFileSync("services/rpc-cache/release-health.go", "utf8");
-  const probes = Object.fromEntries(
-    [
-      ...code
-        .match(/var releaseProbeBlocks = map\[int\]int\{([\s\S]*?)\}/)[1]
-        .matchAll(/(\d+): (\d+)/g),
-    ].map((match) => [match[1], Number(match[2])])
-  );
+  const executableEntries = code
+    .match(/var releaseProbeBlocks = map\[int\]int\{([\s\S]*?)\}/)[1]
+    .replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
+  const entries = executableEntries
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      const match = entry.match(/^(\d+)\s*:\s*(\d+)$/);
+      assert(
+        match,
+        "release probe entries must contain literal integer chain IDs and start blocks"
+      );
+      return [match[1], Number(match[2])];
+    });
+  const probes = Object.fromEntries(entries);
+  assert.equal(entries.length, Object.keys(probes).length);
   assert.deepEqual(probes, expected);
 });

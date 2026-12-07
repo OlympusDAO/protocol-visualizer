@@ -326,6 +326,7 @@ module.exports = {
     verifyOwnership();
     verifyBasePrerequisites();
     await module.exports.plan(release);
+    verifyBasePrerequisites();
     await module.exports.verify(release);
     await module.exports.apply(release);
     await module.exports.plan(release);
@@ -439,6 +440,7 @@ module.exports = {
         deployment.status === "SUCCESS" &&
         cacheDeploymentActive(deploymentId)
       ) {
+        if (Date.now() >= deadline) break;
         core.setOutput("deployment-id", deploymentId);
         core.info(
           "Merged cache deployment passed the PostgreSQL and nine historical RPC checks."
@@ -563,12 +565,19 @@ module.exports = {
     }
     await verifyCurrentMaster({ github, context });
   },
-  async apply({ github, context, core }) {
+  async apply({ github, context, core, base = false }) {
     if (!process.env.RAILWAY_API_TOKEN)
       throw new Error(
         "Set the production environment-only RAILWAY_DEPLOY_TOKEN secret."
       );
     await verifyCurrentMaster({ github, context });
+    if (!base) {
+      const deploymentId = process.env.RAILWAY_CACHE_DEPLOYMENT_ID;
+      if (!deploymentId || cacheDeploymentActive(deploymentId) !== true)
+        throw new Error(
+          "The verified cache deployment is no longer active; refusing application apply."
+        );
+    }
     const savedPlan = readSavedPlan();
     // Native 5.75 saved-plan apply can exit zero on failed/partial results.
     // Keep both streams private: outputs/diagnostics can contain secrets.

@@ -53,15 +53,19 @@ func (s *HttpServer) handleReleaseHealth(w http.ResponseWriter) {
 			http.Error(w, "cache database or historical RPC check failed", http.StatusServiceUnavailable)
 			return
 		}
-		releaseProbe.ready = true
 	}
+	if s.draining.Load() {
+		http.Error(w, "cache deployment not ready", http.StatusServiceUnavailable)
+		return
+	}
+	releaseProbe.ready = true
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func probeCacheDatabase() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	connection, err := pgx.Connect(ctx, os.Getenv("RPC_CACHE_DATABASE_URL"))
+	connection, err := pgx.Connect(ctx, strings.TrimSpace(os.Getenv("RPC_CACHE_DATABASE_URL")))
 	if err != nil {
 		return false
 	}

@@ -256,12 +256,16 @@ infrastructure produces a native no-op. The job then:
    and hash; no PR plan or cross-run artifact is used.
 5. Archives the exact merged Git SHA, uploads only that source to `rpc-cache`,
    and waits up to 15 minutes for the returned deployment ID to become active
-   with `SUCCESS`. Railway's `/release-health` activation probe checks writable
+   with `SUCCESS`. The first successful `/release-health` probe checks writable
    cache storage and historical balances on all nine indexed chains through the
-   local proxy, bypassing cached reads. A failing deployment stops the release.
+   local proxy, bypassing cached reads. Later HTTP 204 responses confirm that
+   earlier activation check, not fresh runtime health. A failing deployment
+   stops the release.
 6. Generates a fresh native `applications` plan. Rechecks both bucket instances,
-   the cache deployment ID and current `master` before applying. Accepts only
-   native `applied`/`noop` at the result and per-change level; a final empty
+   the cache deployment ID immediately after the final current `master` check
+   and before applying. Accepts only native `applied`/`noop` at the result and
+   per-change level, with no error diagnostics or empty receipt for a nonempty
+   plan. Native receipts can combine field changes; a final empty
    applications replan is required. No `--confirm-destructive` is supplied.
    The [database rebuild procedure](indexer-operations.md#database-major-version-rebuild)
    remains separately approved.
@@ -487,7 +491,9 @@ indexer, publisher, and monitor through eRPC. Before that switch, supply all nin
 upstream credentials and verify the cache. After separately approved base
 apply, replan `base` and require no changes. Export the reviewed revision and
 explicitly deploy the cache in the selected environment; require `/release-health`
-HTTP 204 and the active deployment ID. Only then generate the applications plan:
+HTTP 204 and the active deployment ID. Later 204 responses confirm that
+activation check; use private RPC and metrics checks for current runtime health.
+Only then generate the applications plan:
 
 ```bash
 pnpm run plan:railway --environment <target-environment>

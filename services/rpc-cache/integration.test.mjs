@@ -407,7 +407,7 @@ test("pinned eRPC read-through persistence, finality, isolation and safe errors"
     }
     const env = [
       "-e",
-      `RPC_CACHE_DATABASE_URL=postgresql://postgres:fixture@${pg}:5432/postgres`,
+      `RPC_CACHE_DATABASE_URL= postgresql://postgres:fixture@${pg}:5432/postgres `,
       "-e",
       "RPC_CACHE_MAX_RPS=1000",
     ];
@@ -475,9 +475,25 @@ test("pinned eRPC read-through persistence, finality, isolation and safe errors"
     blockReleaseProbe = true;
     assert.equal((await releaseHealth()).status, 503);
     blockReleaseProbe = false;
+    const healthyProbeStart = admissions.length;
     await eventually(
       async () => (await releaseHealth()).status === 204,
       "Release health did not confirm the cache database and all nine routes"
+    );
+    const probedChains = new Set(
+      admissions
+        .slice(healthyProbeStart)
+        .filter(
+          ({ method, key }) =>
+            method === "eth_getBalance" &&
+            /^0x[0-9a-f]+$/i.test(JSON.parse(key)[2]?.[1] ?? "")
+        )
+        .map(({ chainId }) => chainId)
+    );
+    assert.deepEqual(
+      probedChains,
+      new Set(ids),
+      "release probe must reach every configured chain"
     );
     let requestId = 0;
     const rpc = async (chainId, method, params) => {

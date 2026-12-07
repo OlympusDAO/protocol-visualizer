@@ -419,6 +419,8 @@ since sealed production variables are not copied into previews.
   reads, and log limits. Send a numeric finalized historical request twice and
   check `X-ERPC-Cache: MISS` then `HIT`. Check `/healthcheck`, `/release-health` and private metrics. `/release-health`
   checks writable cache storage and all nine historical routes before activation.
+  Later 204 responses confirm the first successful probe, not a new runtime
+  check. Use private RPC requests and metrics to verify current health.
 - Plan/apply the applications partial to update all nine consumer URLs on indexer, publisher, and monitor. Keep the
   Envio DB, token, and HyperSync mode. Deploy the consumer images with the resume
   wrapper. Verify progress advances and snapshots publish normally.

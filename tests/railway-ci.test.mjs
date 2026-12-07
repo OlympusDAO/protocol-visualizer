@@ -1,16 +1,10 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 import { parse } from "yaml";
 
 const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
-const driftWorkflow = parse(
-  readFileSync(".github/workflows/railway-drift.yml", "utf8")
-);
 const required = [255339919, "audit.yml"];
 
 function releaseModule(sandbox) {
@@ -551,226 +545,279 @@ test("production apply excludes its own check suite without ignoring other apply
   );
 });
 
-test("the independent drift workflow cannot block production release reconciliation", async () => {
-  const driftRun = {
+test("production apply excludes only same-SHA scheduled/manual drift suites", async () => {
+  const passed = () => [{ status: "completed", conclusion: "success" }];
+  const run = {
     head_sha: "merged-release",
     path: ".github/workflows/railway-drift.yml",
     event: "schedule",
     check_suite_id: 101,
   };
-  const success = { status: "completed", conclusion: "success" };
-  const driftCheck = {
-    name: "Plan production drift",
-    status: "in_progress",
-    conclusion: null,
-    check_suite: { id: 101 },
+  const success = {
+    name: "Other check",
+    status: "completed",
+    conclusion: "success",
   };
-  for (const check of [
-    driftCheck,
-    { ...driftCheck, status: "completed", conclusion: "failure" },
-  ])
-    for (const path of [driftRun.path, `${driftRun.path}@master`])
-      await runGate(() => [success], [check, success], [], undefined, [
-        { ...driftRun, path },
-      ]);
-  // A similarly named check or a run for the wrong revision is not exempt.
-  for (const run of [
-    { ...driftRun, path: ".github/workflows/another.yml" },
-    { ...driftRun, path: ".github/workflows/another.yml@master" },
-    { ...driftRun, head_sha: "other-release" },
-    { ...driftRun, event: "pull_request" },
-    { ...driftRun, check_suite_id: 102 },
-  ])
-    await assert.rejects(
-      runGate(
-        () => [success],
+  for (const [event, status, conclusion] of [
+    ["schedule", "in_progress", null],
+    ["workflow_dispatch", "completed", "failure"],
+  ]) {
+    for (const suffix of [
+      "",
+      "@master",
+      "@refs/heads/master",
+      "@merged-release",
+    ]) {
+      await runGate(
+        passed,
         [
-          { ...driftCheck, status: "completed", conclusion: "failure" },
           success,
+          { name: "Drift", status, conclusion, check_suite: { id: 101 } },
         ],
         [],
-        undefined,
-        [run]
-      ),
-      /Plan production drift: failure/
-    );
-});
-
-test("scheduled drift is read-only, production-scoped and deferred until the matching master push settles", async () => {
-  assert.deepEqual(driftWorkflow.on, {
-    schedule: [{ cron: "30 7 * * *" }],
-    workflow_dispatch: null,
-  });
-  const job = driftWorkflow.jobs.plan;
-  assert.equal(job.if, "github.ref == 'refs/heads/master'");
-  assert.equal(job["continue-on-error"], true);
-  assert.deepEqual(job.environment, { name: "production", deployment: false });
-  assert.deepEqual(
-    job.concurrency,
-    parse(workflow).jobs["railway-apply"].concurrency
-  );
-  assert.deepEqual(driftWorkflow.permissions, {
-    contents: "read",
-    actions: "read",
-  });
-  const [ref, gate, checkout, bootstrap, plan] = job.steps;
-  assert.equal(ref.run, 'test "$GITHUB_REF" = refs/heads/master');
-  assert.deepEqual(checkout.with, {
-    "persist-credentials": false,
-    ref: "${{ github.sha }}",
-  });
-  assert.equal(bootstrap.uses, "./.github/actions/bootstrap");
-  for (const step of [checkout, bootstrap, plan])
-    assert.equal(step.if, `steps.${gate.id}.outputs.check == 'true'`);
-  assert.deepEqual(plan.env, {
-    RAILWAY_PROJECT_ID: "${{ vars.RAILWAY_PROJECT_ID }}",
-    RAILWAY_ENVIRONMENT_ID: "${{ vars.RAILWAY_ENVIRONMENT_ID }}",
-    RAILWAY_PRODUCTION_ENVIRONMENT_ID: "${{ vars.RAILWAY_ENVIRONMENT_ID }}",
-    RAILWAY_API_TOKEN: "${{ secrets.RAILWAY_DEPLOY_TOKEN }}",
-  });
-  for (const [sha, runs, expected] of [
-    ["exact-sha", [{ status: "completed", conclusion: "success" }], "true"],
-    ["exact-sha", [{ status: "completed", conclusion: "failure" }], "true"],
-    ["exact-sha", [{ status: "in_progress" }], "false"],
-    ["exact-sha", [], "false"],
-    ["newer-sha", [{ status: "completed" }], "false"],
+        "merged-release",
+        [{ ...run, event, path: `${run.path}${suffix}` }]
+      );
+    }
+  }
+  for (const candidate of [
+    { ...run, head_sha: "older-release" },
+    { ...run, path: ".github/workflows/other.yml" },
+    { ...run, path: ".github/workflows/other-railway-drift.yml@master" },
+    { ...run, path: `${run.path}.bak@master` },
+    { ...run, path: `${run.path}@` },
+    { ...run, path: null },
+    { ...run, path: `${run.path}@master`, head_sha: "older-release" },
+    { ...run, path: `${run.path}@master`, event: "push" },
+    { ...run, event: "push" },
+    { ...run, check_suite_id: 102 },
+    { ...run, check_suite_id: null },
   ]) {
-    const outputs = [];
-    await vm.runInNewContext(`(async () => {${gate.with.script}\n})()`, {
-      context: {
-        repo: { owner: "fixture", repo: "fixture" },
-        sha: "exact-sha",
-      },
-      core: {
-        setOutput: (key, value) => outputs.push([key, value]),
-        notice() {},
-      },
-      github: {
-        rest: {
-          actions: {
-            async listWorkflowRuns(args) {
-              assert.equal(args.workflow_id, "ci.yml");
-              assert.equal(args.head_sha, "exact-sha");
-              assert.equal(args.event, "push");
-              assert.equal(args.per_page, 1);
-              return { data: { workflow_runs: runs } };
-            },
+    await assert.rejects(
+      runGate(
+        passed,
+        [
+          success,
+          {
+            name: "Railway config drift",
+            status: "completed",
+            conclusion: "failure",
+            check_suite: { id: 101 },
           },
-          repos: {
-            async getBranch(args) {
-              assert.equal(args.branch, "master");
-              return { data: { commit: { sha } } };
-            },
-          },
-        },
-      },
-    });
-    assert.deepEqual(outputs, [["check", expected]]);
+        ],
+        [],
+        "merged-release",
+        [candidate]
+      ),
+      /Railway config drift: failure/
+    );
   }
 });
 
-test("drift uses both native partial plans and reports only safe status summaries", () => {
-  const directory = mkdtempSync(join(tmpdir(), "pv-drift-fixture-"));
-  const log = join(directory, "calls");
-  const summary = join(directory, "summary");
-  const plan = driftWorkflow.jobs.plan.steps.at(-1).run;
-  try {
-    writeFileSync(
-      join(directory, "railway"),
-      `#!/bin/sh\nprintf '%s\\n' "$*" >> "$CALLS"\nprintf 'fixture-private-plan-output\\n'\nprintf 'fixture-private-error\\n' >&2\ncase "$4" in\n  .railway/base.ts) exit "$BASE_STATUS";;\n  .railway/railway.ts) exit "$APP_STATUS";;\n  *) exit 99;;\nesac\n`,
-      { mode: 0o755 }
-    );
-    function run(base, applications, overrides = {}) {
-      writeFileSync(log, "");
-      writeFileSync(summary, "");
-      const result = spawnSync("bash", ["-c", plan], {
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          PATH: `${directory}:${process.env.PATH}`,
-          CALLS: log,
-          GITHUB_STEP_SUMMARY: summary,
-          RAILWAY_PROJECT_ID: "fixture-project",
-          RAILWAY_ENVIRONMENT_ID: "fixture-environment",
-          RAILWAY_API_TOKEN: "fixture-token",
-          BASE_STATUS: String(base),
-          APP_STATUS: String(applications),
-          ...overrides,
+test("scheduled drift defers missing or pending production CI instead of blocking reconciliation", async () => {
+  const drift = parse(
+    readFileSync(".github/workflows/railway-drift.yml", "utf8")
+  );
+  assert.equal(drift.permissions.actions, "read");
+  assert.equal(drift.permissions["pull-requests"], "read");
+  assert.deepEqual(drift.jobs.plan.environment, {
+    name: "production",
+    deployment: false,
+  });
+  assert.deepEqual(
+    drift.jobs.plan.concurrency,
+    parse(workflow).jobs["railway-apply"].concurrency
+  );
+  assert.equal(drift.jobs.plan["timeout-minutes"], 15);
+  assert.deepEqual(drift.on.schedule, [{ cron: "0 0 * * *" }]);
+  assert.deepEqual(Object.keys(drift.on).sort(), [
+    "schedule",
+    "workflow_dispatch",
+  ]);
+  const preflight = drift.jobs.preflight;
+  assert.equal(preflight["continue-on-error"], true);
+  assert.equal(drift.jobs.plan["continue-on-error"], true);
+  assert.equal(
+    preflight.concurrency,
+    undefined,
+    "preflight must not queue behind production apply"
+  );
+  assert.equal(preflight.environment, undefined);
+  assert.equal(preflight.env, undefined);
+  assert(!JSON.stringify(preflight).includes("secrets."));
+  assert.equal(preflight.outputs.check, `\${{ steps.release.outputs.check }}`);
+  assert.equal(drift.jobs.plan.needs, "preflight");
+  assert.equal(drift.jobs.plan.if, "needs.preflight.outputs.check == 'true'");
+  const gate = preflight.steps.find((step) => step.id === "release");
+  assert(
+    gate,
+    "drift must check release status outside the shared concurrency group"
+  );
+  assert.equal(
+    preflight.steps[0].run,
+    'test "$GITHUB_REF" = refs/heads/master'
+  );
+  const steps = drift.jobs.plan.steps;
+  assert.equal(steps[0].with.ref, `\${{ github.sha }}`);
+  assert(!steps.some((step) => step.name === "Require exact master ref"));
+  const plan = steps.at(-1);
+  assert.equal(plan.if, "steps.current.outputs.check == 'true'");
+  assert.deepEqual(plan.env, {
+    RAILWAY_TOKEN: `\${{ secrets.RAILWAY_TOKEN }}`,
+    RAILWAY_PROJECT_ID: `\${{ vars.RAILWAY_PROJECT_ID }}`,
+    RAILWAY_ENVIRONMENT_ID: `\${{ vars.RAILWAY_ENVIRONMENT_ID }}`,
+  });
+  let descriptors;
+  await vm.runInNewContext(
+    `(async () => {${plan.with.script.replace(`\${{ steps.current.outputs.ciFailed == 'true' }}`, "true")}\n})()`,
+    {
+      github: {},
+      context: {},
+      core: {},
+      require(name) {
+        assert.equal(name, "./scripts/railway-drift.cjs");
+        return {
+          async checkDrift({ plans, ciFailed }) {
+            assert.equal(ciFailed, true);
+            descriptors = JSON.parse(JSON.stringify(plans));
+          },
+        };
+      },
+    }
+  );
+  assert.deepEqual(descriptors, [
+    { file: ".railway/base.ts", partial: "base" },
+    { file: ".railway/railway.ts", partial: "applications" },
+  ]);
+  for (const [
+    workflow_runs,
+    expected,
+    branchHead = "current-master",
+    trusted = true,
+  ] of [
+    [[], "false"],
+    [[{ status: "queued" }], "false"],
+    [[{ status: "in_progress" }], "false"],
+    [[{ status: "completed", conclusion: "success" }], "true"],
+    [[{ status: "completed", conclusion: "failure" }], "true"],
+    [[{ status: "completed", conclusion: "success" }], "false", "newer-master"],
+    [
+      [{ status: "completed", conclusion: "failure" }],
+      "unverifiable",
+      "current-master",
+      false,
+    ],
+  ]) {
+    const outputs = {};
+    const summary = [];
+    const result = vm.runInNewContext(
+      `(async () => {${gate.with.script}\n})()`,
+      {
+        context: {
+          repo: { owner: "fixture", repo: "fixture" },
+          sha: "current-master",
         },
-      });
-      const output =
-        result.stdout + result.stderr + readFileSync(summary, "utf8");
-      assert(!output.includes("fixture-private"));
-      assert(!output.includes("fixture-token"));
-      return {
-        status: result.status,
-        output,
-        calls: readFileSync(log, "utf8").trim().split("\n").filter(Boolean),
-      };
-    }
-    const expectedCalls = [".railway/base.ts", ".railway/railway.ts"].map(
-      (file) =>
-        `config plan --file ${file} --environment fixture-environment --detailed-exit-code`
+        github: {
+          async paginate(method, args) {
+            assert.equal(method, "associated");
+            assert.equal(args.commit_sha, "current-master");
+            return trusted
+              ? [{ ...mergedPR, merge_commit_sha: "current-master" }]
+              : [];
+          },
+          rest: {
+            repos: {
+              listPullRequestsAssociatedWithCommit: "associated",
+              async getBranch(args) {
+                assert.equal(args.branch, "master");
+                return { data: { commit: { sha: branchHead } } };
+              },
+            },
+            actions: {
+              async listWorkflowRuns(args) {
+                assert.equal(args.workflow_id, "ci.yml");
+                assert.equal(args.head_sha, "current-master");
+                assert.equal(args.event, "push");
+                assert.equal(args.per_page, 1);
+                return { data: { workflow_runs } };
+              },
+            },
+          },
+        },
+        core: {
+          setOutput(name, value) {
+            outputs[name] = value;
+          },
+          notice() {},
+          summary: {
+            addRaw(message) {
+              summary.push(message);
+              return this;
+            },
+            async write() {},
+          },
+        },
+      }
     );
-    for (const [base, applications, status, reports] of [
-      [
-        0,
-        0,
-        0,
-        [".railway/base.ts: no drift", ".railway/railway.ts: no drift"],
-      ],
-      [
-        2,
-        0,
-        1,
-        [".railway/base.ts: drift detected", ".railway/railway.ts: no drift"],
-      ],
-      [
-        0,
-        2,
-        1,
-        [".railway/base.ts: no drift", ".railway/railway.ts: drift detected"],
-      ],
-      [
-        7,
-        2,
-        7,
-        [
-          ".railway/base.ts: planning failed (exit 7)",
-          ".railway/railway.ts: drift detected",
-        ],
-      ],
-      [
-        2,
-        9,
-        9,
-        [
-          ".railway/base.ts: drift detected",
-          ".railway/railway.ts: planning failed (exit 9)",
-        ],
-      ],
-    ]) {
-      const result = run(base, applications);
-      assert.equal(result.status, status);
-      assert.deepEqual(result.calls, expectedCalls);
-      for (const report of reports) assert(result.output.includes(report));
+    if (expected === "unverifiable") {
+      await assert.rejects(result, /reviewed PR/);
+      assert.match(summary.join(""), /Unverifiable/);
+      assert.notEqual(outputs.check, "true");
+    } else {
+      await result;
+      assert.equal(outputs.check, expected);
+      if (expected === "false") assert.match(summary.join(""), /deferred/);
     }
-    for (const name of [
-      "RAILWAY_PROJECT_ID",
-      "RAILWAY_ENVIRONMENT_ID",
-      "RAILWAY_API_TOKEN",
-    ]) {
-      const result = run(0, 0, { [name]: "" });
-      assert.equal(result.status, 1);
-      assert.deepEqual(result.calls, []);
-      assert(
-        result.output.includes(
-          name === "RAILWAY_API_TOKEN" ? "RAILWAY_DEPLOY_TOKEN" : name
-        )
+  }
+  for (const [head, workflow_runs, expected] of [
+    ["current-master", [{ status: "completed", conclusion: "success" }], true],
+    ["current-master", [{ status: "completed", conclusion: "failure" }], true],
+    ["current-master", [{ status: "in_progress" }], false],
+    ["current-master", [{ status: "queued" }], false],
+    ["current-master", [], false],
+    ["newer-master", [{ status: "completed", conclusion: "success" }], false],
+  ]) {
+    const outputs = {};
+    const current = steps.find((step) => step.id === "current");
+    const messages = [];
+    await vm.runInNewContext(`(async () => {${current.with.script}\n})()`, {
+      context: { repo: {}, sha: "current-master" },
+      github: {
+        rest: {
+          repos: {
+            getBranch: async () => ({ data: { commit: { sha: head } } }),
+          },
+          actions: {
+            async listWorkflowRuns(args) {
+              assert.equal(args.workflow_id, "ci.yml");
+              assert.equal(args.head_sha, "current-master");
+              assert.equal(args.event, "push");
+              return { data: { workflow_runs } };
+            },
+          },
+        },
+      },
+      core: {
+        setOutput(name, value) {
+          outputs[name] = value;
+        },
+        notice() {},
+        summary: {
+          addRaw(message) {
+            messages.push(message);
+            return this;
+          },
+          async write() {},
+        },
+      },
+    });
+    assert.equal(outputs.check, String(expected));
+    if (!expected) assert.match(messages.join(""), /deferred/);
+    else
+      assert.equal(
+        outputs.ciFailed,
+        String(workflow_runs[0].conclusion !== "success")
       );
-    }
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
   }
 });
 

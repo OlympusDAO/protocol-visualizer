@@ -99,7 +99,7 @@ the update. Do not clear production settings as part of preview recovery.
 Before activating automatic production releases:
 
 1. Create/configure the GitHub environment **`production`** with deployment branches explicitly limited to **`master`**. Configure repository/branch protection for reviewed merges and required source, image, dependency-audit and CodeQL checks; restrict bypasses, repository write/admin access and deployment permissions. For unattended releases, configure no required reviewer approvals; `deployment: false` is incompatible with custom deployment-protection apps. Master-only deployment branches and environment-only secrets remain required. A YAML environment reference does not establish these live protections.
-2. Configure `RAILWAY_PROJECT_ID` and `RAILWAY_ENVIRONMENT_ID` as configuration variables on the GitHub `production` environment. Use the verified Railway project ID and production environment ID, not the environment name; do not set repository-level copies. Add **`RAILWAY_DEPLOY_TOKEN` only as a secret of that environment**, with the least Railway workspace/API privileges needed for this project. Do not create a repository secret with that name. Separately approve and remove the old repository **`RAILWAY_TOKEN`** secret before activation; the workflow never falls back to it. Existing GitHub secret values cannot be retrieved to copy them: supply the credential securely through the authorized operator process.
+2. Configure `RAILWAY_PROJECT_ID` and `RAILWAY_ENVIRONMENT_ID` as configuration variables on the GitHub `production` environment. Use the verified Railway project ID and production environment ID, not the environment name; do not set repository-level copies. Add **`RAILWAY_DEPLOY_TOKEN` only as a secret of that environment**, with the least Railway workspace/API privileges needed for this project. Do not create a repository secret with that name. Add a separate production-scoped Railway project token as `RAILWAY_TOKEN` for the daily/manual drift workflow; the automatic apply never uses it. Existing GitHub secret values cannot be retrieved to copy them: supply the credentials securely through the authorized operator process.
 3. Provision and verify the private cache service and its separate database first.
 4. Supply all nine `UPSTREAM_RPC_URL_<id>` values on `rpc-cache` and verify its `RPC_CACHE_DATABASE_URL` reference to `rpc-cache-postgres.DATABASE_URL`. Existing databases must have URL-safe passwords before applying this reference; see [the password policy](../.railway/README.md).
 5. Preserve the other operator secrets listed below. Confirm the environment restrictions, secret placement and branch protections independently before enabling the token; repository code alone does not prove live settings or deployed privacy.
@@ -288,7 +288,7 @@ use the repository-pinned native CLI 5.75.0. The single job references GitHub
 environment name `production` with `deployment: false`: secrets and branch policy
 still apply, without GitHub deployment records for this job. Railway owns
 actual application deployment status. The job maps only the environment-only
-`RAILWAY_DEPLOY_TOKEN` to native `RAILWAY_API_TOKEN`; it never uses the old repository secret. The
+`RAILWAY_DEPLOY_TOKEN` to native `RAILWAY_API_TOKEN`; it never uses the drift project token. The
 [activation prerequisites above](#bootstrap-and-migration) must be configured live.
 The job reads `RAILWAY_PROJECT_ID` and `RAILWAY_ENVIRONMENT_ID` from the GitHub
 `production` environment's configuration variables at the provider steps. The
@@ -366,25 +366,29 @@ Railway deletes that temporary environment.
 ### Scheduled configuration drift check
 
 The [Railway config drift workflow](../.github/workflows/railway-drift.yml) runs
-daily at 07:30 UTC and can be dispatched manually on `master`. It uses the same
-GitHub `production` environment variables and deployment secret, pinned tools
-and concurrency group as automatic reconciliation, without cancelling releases.
-It defers if its revision is outdated or the exact `master` push CI has not
-completed (including when the push run is missing). It checks after a failed
-completed release too, so an unapplied merge is visible.
+daily at 00:00 UTC and can be dispatched manually on `master`. A credential-free
+preflight outside the production concurrency group defers an outdated revision
+or missing/pending exact-SHA push CI and requires a reviewed PR merged into
+`master`. The plan job acquires the same release concurrency group, checks out
+the exact SHA, uses the locked tools and rechecks the push CI and master before
+credential access. Completed failed CI is reported explicitly and still checked
+for unapplied configuration if the commit is eligible.
 
-The job runs read-only native `railway config plan --detailed-exit-code` for
-both `.railway/base.ts` and `.railway/railway.ts` against the explicit production
-environment ID. Exit 0 means no drift, exit 2 means pending changes, and other
-nonzero exits mean planning failed. It checks both partials and the planning
-step exits nonzero if either reports drift or a planning error. The job is
-advisory (`continue-on-error: true`) because Railway Wait for CI considers
-workflow suites on the commit. An advisory failure must not block a pending
-application deployment. Inspect the job's error annotations and per-partial
-summary instead of treating workflow success as proof of no drift. Raw plans
-and diagnostic output are not published or stored as artifacts. Use the private
-native planning procedure below to inspect changes. The workflow never applies
-changes, and is not a PR or release gate.
+The drift job uses `RAILWAY_TOKEN`, a production-scoped Railway project token,
+not `RAILWAY_DEPLOY_TOKEN`. It verifies the token's project, environment ID and
+exact `production` name against the configured target before planning. It runs
+read-only native saved plans for both `.railway/base.ts` and `.railway/railway.ts`
+and validates their schema, environment, partial and diagnostics. Pending changes
+or an ownership claim count as drift; a malformed or failed plan is unverifiable.
+Both partials are checked unless master advances. Plan files are private and
+removed, and the summary contains only fixed statuses, counts and claim flags.
+No raw plan or diagnostic values are published or uploaded as artifacts.
+
+Both jobs are advisory (`continue-on-error: true`) because Railway Wait for CI
+considers workflow suites on the commit. Inspect job error annotations and the
+per-partial summary rather than treating workflow success as proof of no drift.
+Use the private native planning procedure below to inspect changes. The workflow
+never applies changes, and is not a PR or release gate.
 
 ### First-use public domains for PR environments
 
@@ -641,16 +645,16 @@ See [Deployment checks](#deployment-checks) and [the cache checks](rpc-cache.md#
 
 ### Troubleshooting
 
-| Message                                             | Action                                                                                                                                                                      |
-| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Set RAILWAY_SOURCE_BRANCH to the target PR branch` | Update the checkout. Current IaC follows Railway's PR branch metadata without this export.                                                                                  |
-| No linked project or wrong environment              | Run `railway link` and verify `railway status`, or pass `--environment <name>` to both scripts.                                                                             |
-| `Invalid RAILWAY_TOKEN` with a workspace token      | Use `RAILWAY_API_TOKEN` for workspace authentication. The current workflow maps the existing Actions secret correctly; publish this fix before starting a new workflow run. |
-| `variables.ignore pattern ... matches no variable`  | If the optional operator variable is absent, no action is required.                                                                                                         |
-| `preserve() → «hidden»`                             | Read this as a hidden current value changing to the value declared in IaC.                                                                                                  |
-| `CI check suite failed` / deployment `SKIPPED`      | Fix the failing GitHub check and publish the fix to the configured source branch. An IaC apply uses published application code; local fixes are not uploaded.               |
-| Stale saved plan or environment revision mismatch   | Generate and review a fresh plan for the same target environment.                                                                                                           |
-| Service still managed by a repository config file   | Follow [Bootstrap and migration](#bootstrap-and-migration) before applying.                                                                                                 |
+| Message                                             | Action                                                                                                                                                        |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Set RAILWAY_SOURCE_BRANCH to the target PR branch` | Update the checkout. Current IaC follows Railway's PR branch metadata without this export.                                                                    |
+| No linked project or wrong environment              | Run `railway link` and verify `railway status`, or pass `--environment <name>` to both scripts.                                                               |
+| `Invalid RAILWAY_TOKEN` with a workspace token      | Use `RAILWAY_API_TOKEN` for workspace authentication in the apply workflow. The drift workflow requires the separate production project token.                |
+| `variables.ignore pattern ... matches no variable`  | If the optional operator variable is absent, no action is required.                                                                                           |
+| `preserve() → «hidden»`                             | Read this as a hidden current value changing to the value declared in IaC.                                                                                    |
+| `CI check suite failed` / deployment `SKIPPED`      | Fix the failing GitHub check and publish the fix to the configured source branch. An IaC apply uses published application code; local fixes are not uploaded. |
+| Stale saved plan or environment revision mismatch   | Generate and review a fresh plan for the same target environment.                                                                                             |
+| Service still managed by a repository config file   | Follow [Bootstrap and migration](#bootstrap-and-migration) before applying.                                                                                   |
 
 ## Rollback
 

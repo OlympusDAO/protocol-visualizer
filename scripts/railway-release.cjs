@@ -25,12 +25,16 @@ function railwayApi(query, variables) {
   }
 }
 
-async function verifyCurrentMaster({ github, context }) {
+async function masterIsCurrent({ github, context }) {
   const { data: branch } = await github.rest.repos.getBranch({
     ...context.repo,
     branch: "master",
   });
-  if (branch.commit.sha !== context.sha)
+  return branch.commit.sha === context.sha;
+}
+
+async function verifyCurrentMaster(release) {
+  if (!(await masterIsCurrent(release)))
     throw new Error(
       "Production branch advanced; refusing to continue an outdated release."
     );
@@ -280,8 +284,10 @@ module.exports = {
             .filter(
               (run) =>
                 run.head_sha === context.sha &&
-                run.path?.split("@", 1)[0] ===
+                typeof run.path === "string" &&
+                run.path.split("@", 1)[0] ===
                   ".github/workflows/railway-drift.yml" &&
+                !run.path.endsWith("@") &&
                 ["schedule", "workflow_dispatch"].includes(run.event) &&
                 run.check_suite_id
             )

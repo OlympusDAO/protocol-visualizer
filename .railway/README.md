@@ -59,9 +59,10 @@ The production job reads the target project and environment IDs from GitHub's
 production environment, set `RAILWAY_PRODUCTION_ENVIRONMENT_ID` to its verified
 ID; do not use the selected preview's ID.
 
-The daily/manual [Railway config drift workflow](../.github/workflows/railway-drift.yml)
-checks both partials in production without applying or publishing raw plans. Its
-advisory job reports drift without blocking Railway Wait for CI.
+The daily (00:00 UTC)/manual [Railway config drift workflow](../.github/workflows/railway-drift.yml)
+checks both partials (including ownership claims) with the scoped production
+project token `RAILWAY_TOKEN`, without applying or publishing raw plans. Its
+credential-free preflight and advisory plan job do not block Railway Wait for CI.
 See the [scheduled drift check](../docs/railway-self-hosting.md#scheduled-configuration-drift-check).
 
 For local native plan/review/apply, private artifact permissions and deployment

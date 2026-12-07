@@ -862,6 +862,7 @@ async function verifyPlan({
   branchHead = "merged-release",
   kind = "railway.config.plan",
   version = 1,
+  claim,
   changeSet = { version: 1, changes: [] },
 } = {}) {
   const sandbox = {
@@ -884,6 +885,7 @@ async function verifyPlan({
             return JSON.stringify({
               kind,
               version,
+              claim,
               changeSet,
             });
           },
@@ -961,6 +963,8 @@ test("automatic apply blocks existing main DB image transitions but permits norm
     await assert.rejects(verifyPlan({ changeSet }), /saved plan/i);
   await assert.rejects(verifyPlan({ kind: "unknown" }), /saved plan/i);
   await assert.rejects(verifyPlan({ version: 2 }), /saved plan/i);
+  await assert.rejects(verifyPlan({ claim: "true" }), /saved plan/i);
+  await verifyPlan({ claim: true });
 });
 
 test("automatic apply requires production bucket instances to be provisioned separately", async () => {
@@ -1541,6 +1545,7 @@ async function stagedApply(stage, options = {}) {
     checkSuites = true,
     activeCache = "verified-cache",
     nonconvergent = false,
+    claimRequiredAfterApply = false,
     stagedChanges = null,
     disableWaitDuringPlan = false,
     replaceAfterCache = false,
@@ -1595,6 +1600,7 @@ async function stagedApply(stage, options = {}) {
             return JSON.stringify({
               kind: "railway.config.plan",
               version: 1,
+              claim: claimRequiredAfterApply && calls.includes("apply"),
               changeSet: { version: 1, changes },
             });
           },
@@ -1809,9 +1815,19 @@ test("native staged release requires converged base, bucket instances, and activ
       return true;
     });
   }
-  for (const stage of ["base", "applications"])
+  for (const stage of ["base", "applications"]) {
     await assert.rejects(
       stagedApply(stage, { nonconvergent: true }),
       /pending changes after apply/
     );
+    await assert.rejects(
+      stagedApply(stage, { claimRequiredAfterApply: true }),
+      (error) => {
+        assert.match(error.message, /ownership claim/);
+        assert(error.calls.includes("apply"));
+        assert.deepEqual(error.calls.slice(-2), ["plan", "master"]);
+        return true;
+      }
+    );
+  }
 });

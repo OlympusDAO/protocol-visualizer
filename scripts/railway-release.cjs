@@ -370,9 +370,10 @@ module.exports = {
     await module.exports.apply(release);
     await module.exports.plan(release);
     await module.exports.verify(release);
-    if (readSavedPlan().changeSet.changes.length)
+    const replan = readSavedPlan();
+    if (replan.changeSet.changes.length || replan.claim === true)
       throw new Error(
-        "Base infrastructure still has pending changes after apply."
+        "Base infrastructure still has pending changes after apply or requires an ownership claim."
       );
     verifyBasePrerequisites();
   },
@@ -503,8 +504,11 @@ module.exports = {
     await module.exports.apply(release);
     await module.exports.plan(release);
     await module.exports.verify(release);
-    if (readSavedPlan().changeSet.changes.length)
-      throw new Error("Applications still have pending changes after apply.");
+    const replan = readSavedPlan();
+    if (replan.changeSet.changes.length || replan.claim === true)
+      throw new Error(
+        "Applications still have pending changes after apply or require an ownership claim."
+      );
     verifyCacheDeployment(
       "The verified cache deployment changed after application apply; inspect the target before any retry."
     );
@@ -555,6 +559,7 @@ module.exports = {
       plan.kind !== "railway.config.plan" ||
       plan.version !== 1 ||
       plan.changeSet?.version !== 1 ||
+      (plan.claim !== undefined && typeof plan.claim !== "boolean") ||
       !Array.isArray(plan.changeSet.changes)
     ) {
       throw new Error(

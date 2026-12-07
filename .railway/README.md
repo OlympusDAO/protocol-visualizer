@@ -61,8 +61,9 @@ ID; do not use the selected preview's ID.
 
 The daily (00:00 UTC)/manual [Railway config drift workflow](../.github/workflows/railway-drift.yml)
 checks both partials (including ownership claims) with the scoped production
-project token `RAILWAY_TOKEN`, without applying or publishing raw plans. Its
-credential-free preflight and advisory plan job do not block Railway Wait for CI.
+project token `RAILWAY_TOKEN`, without applying or publishing raw plans. Drift
+failures are advisory, and the release gate excludes drift suites. Railway Wait
+for CI can still wait for a pending drift workflow to finish.
 See the [scheduled drift check](../docs/railway-self-hosting.md#scheduled-configuration-drift-check).
 
 For local native plan/review/apply, private artifact permissions and deployment

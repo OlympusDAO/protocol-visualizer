@@ -251,9 +251,9 @@ infrastructure produces a native no-op. The job then:
    Runs native `railway config plan --file .railway/base.ts --environment
    "$RAILWAY_ENVIRONMENT_ID" --out <temporary-plan>` under umask 077. Blocks
    bucket creation, persistent resource deletion and both database image changes.
-   Applies the saved plan, then requires an empty fresh base plan and confirms
-   the bucket instances. Native plan/apply binds environment, source tree, ETag
-   and hash; no PR plan or cross-run artifact is used.
+   Applies the saved plan, then requires a fresh base plan with no changes or
+   ownership claim and confirms the bucket instances. Native plan/apply binds
+   environment, source tree, ETag and hash; no PR plan or cross-run artifact is used.
 5. Archives the exact merged Git SHA, uploads only that source to `rpc-cache`,
    and waits up to 15 minutes for the returned deployment ID to be the only
    active deployment, with `SUCCESS`. It waits for any deployment overlap to
@@ -272,8 +272,9 @@ infrastructure produces a native no-op. The job then:
    successful cache deployment immediately before applying. Accepts only native
    `applied`/`noop` at the result and per-change level, with no error diagnostics
    or empty receipt for a nonempty plan. Native receipts can combine field
-   changes; a final empty applications replan is required. Rechecks the cache
-   deployment and `master` immediately after native apply and after convergence.
+   changes; a final applications replan with no changes or ownership claim is
+   required. Rechecks the cache deployment and `master` immediately after native
+   apply and after convergence.
    The saved plan binds
    configuration, not the cache deployment ID or the GitHub branch head.
    These checks are not atomic with apply: a detected change fails the release
@@ -384,9 +385,11 @@ Both partials are checked unless master advances. Plan files are private and
 removed, and the summary contains only fixed statuses, counts and claim flags.
 No raw plan or diagnostic values are published or uploaded as artifacts.
 
-Both jobs are advisory (`continue-on-error: true`) because Railway Wait for CI
-considers workflow suites on the commit. Inspect job error annotations and the
-per-partial summary rather than treating workflow success as proof of no drift.
+Both jobs are advisory (`continue-on-error: true`) so a drift finding does not
+fail Railway Wait for CI. The release gate excludes drift suites, but Railway
+can still wait for a pending drift workflow on the same commit. Inspect job
+error annotations and the per-partial summary rather than treating workflow
+success as proof of no drift.
 Use the private native planning procedure below to inspect changes. The workflow
 never applies changes, and is not a PR or release gate.
 
@@ -540,8 +543,8 @@ Review both database images, volume identities and capacities, bucket instances,
 and cache variables before applying. The `applications` partial routes the
 indexer, publisher, and monitor through eRPC. Before that switch, supply all nine
 upstream credentials and verify the cache. After separately approved base
-apply, replan `base` and require no changes. Export the reviewed revision and
-explicitly upload only that source to the selected project, environment and
+apply, replan `base` and require no changes or ownership claim. Export the
+reviewed revision and explicitly upload only that source to the selected project, environment and
 `rpc-cache` service using `railway up <reviewed-source-directory> --path-as-root --detach --json --project <project-id> --environment <target-environment-id> --service <cache-service-id>`.
 Record the `deploymentId` returned by this upload. Wait until the cache service
 instance's `activeDeployments` contains only that exact ID with `SUCCESS`; an
@@ -627,7 +630,7 @@ CLI 5.75's saved-plan path can exit zero and print success for failed or partial
 
 Raw results, outputs, diagnostics and stderr can contain sensitive values. Do not print them to shared terminal/GitHub logs, commit them or upload them as artifacts. Keep them private and share only sanitized status/count evidence. The existing CI apply step captures both streams only in memory and checks the same accepted statuses before reporting success; it retains the exact native saved-plan/environment arguments.
 
-After an accepted result, generate a fresh **read-only plan** for the same partial, project, environment and reviewed revision. After applying `base`, use `railway config plan --file .railway/base.ts --environment <target-environment> --out "$railway_apply_directory/verification-plan.json"`. After applying `applications`, use the default file with `railway config plan --environment <target-environment> --out "$railway_apply_directory/verification-plan.json"`. Keep the artifact and captured stdout/stderr private. Require no changes in the replan; do not infer convergence from the apply result alone.
+After an accepted result, generate a fresh **read-only plan** for the same partial, project, environment and reviewed revision. After applying `base`, use `railway config plan --file .railway/base.ts --environment <target-environment> --out "$railway_apply_directory/verification-plan.json"`. After applying `applications`, use the default file with `railway config plan --environment <target-environment> --out "$railway_apply_directory/verification-plan.json"`. Keep the artifact and captured stdout/stderr private. Require no changes or ownership claim in the replan; do not infer convergence from the apply result alone.
 
 Then complete the provider **HTTP/TCP** inventory for every service/database in that exact environment, including unknown/unexpected resources: generated HTTP domains, custom HTTP domains and TCP proxies/ports. Match frontend/gateway against the public allowlist and verify no private service has public domains/proxies. Verify actual public/private reachability and database mounts, effective PGDATA, TLS and persistence. After services are running, verify indexer `/docs`, `/openapi.json`, `/llms.txt` and `/llms-full.txt` return 404, `/healthz` returns 200 and readiness/indexing progress are appropriate for the deployment. During reindexing, native `/metrics` reports progress and catch-up; the [database rebuild sequence](indexer-operations.md#database-major-version-rebuild) controls when writers resume. See [security posture](security-posture.md) for trust boundaries. Source empty maps, a clean plan, process exit zero and success text cannot replace this verification. No native plan/apply/provider action is performed by this documentation change.
 

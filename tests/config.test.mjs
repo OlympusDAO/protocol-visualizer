@@ -6,7 +6,7 @@ import { test } from "node:test";
 
 import { createRailwayContext } from "railway/iac";
 import { parse } from "yaml";
-import defineInfrastructure from "../.railway/railway.ts";
+import { defineInfrastructure } from "../.railway/railway.ts";
 
 const railwayServices = defineInfrastructure(
   createRailwayContext({ environment: "production" })

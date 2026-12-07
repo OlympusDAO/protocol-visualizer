@@ -1,8 +1,11 @@
 # Railway project infrastructure
 
 `railway.ts` defines all services, databases, volumes, buckets, and groups.
-It is the project definition; there is no named partial. Removing a resource
-can delete it on apply. IaC supplies connection references. Provider URLs and
+`base.ts` selects the `base` partial (both databases, their existing volumes,
+both private buckets and `rpc-cache`). `railway.ts` selects the `applications`
+partial (the seven consumer/application services). The named
+`defineInfrastructure` export is for complete offline inventory and tests only.
+Removing a resource from its owning partial can delete it on apply. IaC supplies connection references. Provider URLs and
 operator secrets stay in Railway through `preserve()`; optional overrides remain
 outside IaC ownership. Configure and verify the cache before routing consumers.
 IaC sets `rpc-cache.RPC_CACHE_DATABASE_URL` to a reference to
@@ -25,12 +28,15 @@ an environment ID preserve passwords instead of requesting generation.
 Before applying the cache URL reference in an existing environment, ensure its
 database password is URL-safe. Existing credentials require a coordinated database
 role and Railway variable update; changing `POSTGRES_PASSWORD` alone is insufficient.
-Automatic production release checks this password policy once after fresh planning, before apply
+Automatic production release checks this password policy once before the base stage
 and stops if rotation is still required. This check does not modify credentials
 or verify that a PostgreSQL role rotation has been completed.
-Automatic whole-project apply requires the cache to be provisioned and verified
-first. Bootstrap it through a separate reviewed cache-only plan; an absent
-database must keep automatic apply blocked until that prerequisite is complete.
+Automatic release requires the cache database and both bucket instances to be
+provisioned first. The base stage converges, then CI uploads the exact merged
+source to `rpc-cache` and requires its active `/release-health` deployment
+before applying applications. Existing `*` ownership requires separate Railway
+migration before applying named partials; do not remove or rename resources to
+work around that limitation.
 
 Both database volumes target 20,000 MB in production and previews. Existing
 larger capacities are retained: the requested capacity is the greater of
@@ -38,7 +44,7 @@ larger capacities are retained: the requested capacity is the greater of
 requesting a shrink or data migration. The main database uses `postgres-volume`.
 The cache uses `rpc-cache-postgres-volume`.
 
-Main database source-image changes are blocked from automatic apply. The
+Both database source-image changes are blocked from automatic apply. The
 [production rebuild procedure](../docs/indexer-operations.md#database-major-version-rebuild) requires separate approval;
 cache data and production mounts remain unchanged.
 

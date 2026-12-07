@@ -9,5 +9,5 @@
     "target": "ES2024",
     "types": ["node"]
   },
-  "include": ["railway.ts"]
+  "include": ["railway.ts", "base.ts"]
 }

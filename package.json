@@ -42,6 +42,7 @@
     "logs:stack": "node scripts/container.mjs compose logs -f",
     "monitor:stack": "node scripts/container.mjs compose --profile jobs run --rm snapshot-monitor",
     "plan:railway": "railway config plan --out railway-plan.json",
+    "plan:railway:base": "railway config plan --file .railway/base.ts --out railway-plan.json",
     "publish:stack": "node scripts/container.mjs compose run --rm snapshot-publisher",
     "publish:stack:sample": "node scripts/container.mjs compose run --rm snapshot-publisher-sample",
     "scan:docker": "node scripts/scan-container.mjs",

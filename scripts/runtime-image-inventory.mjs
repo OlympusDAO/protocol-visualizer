@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRailwayContext } from "railway/iac";
 import { parse } from "yaml";
-import defineInfrastructure from "../.railway/railway.ts";
+import { defineInfrastructure } from "../.railway/railway.ts";
 import { ownedImages } from "./container.mjs";
 
 export const localImageSkipReason =

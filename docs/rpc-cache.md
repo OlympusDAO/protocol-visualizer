@@ -128,7 +128,7 @@ For an existing database with a password containing URI-special characters,
 coordinate a password rotation in PostgreSQL and its Railway variables before
 replacing the encoded literal URI with the database reference. Changing the
 `POSTGRES_PASSWORD` variable alone does not rotate an initialized database role.
-Review a cache-only plan and verify private cache metrics and database sessions
+Review the base partial plan and verify private cache metrics and database sessions
 afterward. No database or volume deletion is needed. Production credential changes
 require separate approval; keep the storage resize separate.
 
@@ -393,8 +393,9 @@ must pass without the old exception before cutover.
 The whole-project definition and merge workflow are documented in
 [railway-self-hosting.md](railway-self-hosting.md). PRs run offline checks without
 production credentials or a live plan. After a relevant reviewed merge to `master`,
-CI gates a fresh private temporary native plan and automatic apply from that exact
-trusted revision.
+CI gates fresh private native plans and staged automatic applies from that exact
+trusted revision. The base partial converges first, the cache deploys and passes
+`/release-health`, then the applications partial applies and converges.
 Application GitHub autodeploys continue according to watch patterns.
 Preview infrastructure is applied explicitly against the linked target
 environment; it is not auto-applied on each PR commit.
@@ -409,15 +410,16 @@ since sealed production variables are not copied into previews.
 ## Deployment order and rollback checklist
 
 - Confirm the current image passes security checks before cutover.
-- Review the whole-project plan for the target environment. Apply through the
+- Review the base partial plan for the target environment. Apply through the
   merge workflow for production or an approved operator action for a preview.
 - Set the cache service variables after creation, then deploy the service.
 - Check `rpc-cache-postgres` storage, backups, and connectivity, then the private
   `rpc-cache` deployment. Keep one replica and no public domain or TCP proxy.
 - For each chain, verify the real provider's chain ID, finalized head, archive
   reads, and log limits. Send a numeric finalized historical request twice and
-  check `X-ERPC-Cache: MISS` then `HIT`. Check `/healthcheck` and private metrics.
-- Update all nine consumer URLs on indexer, publisher, and monitor. Keep the
+  check `X-ERPC-Cache: MISS` then `HIT`. Check `/healthcheck`, `/release-health` and private metrics. `/release-health`
+  checks writable cache storage and all nine historical routes before activation.
+- Plan/apply the applications partial to update all nine consumer URLs on indexer, publisher, and monitor. Keep the
   Envio DB, token, and HyperSync mode. Deploy the consumer images with the resume
   wrapper. Verify progress advances and snapshots publish normally.
 - On proxy problems, stop consumers, restore their previous server-side provider

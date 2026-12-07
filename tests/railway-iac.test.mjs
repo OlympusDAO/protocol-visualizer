@@ -11,12 +11,16 @@ import { tmpdir } from "node:os";
 import { join, matchesGlob } from "node:path";
 import { test } from "node:test";
 import { createRailwayContext } from "railway/iac";
+import defineBase, { partial as basePartial } from "../.railway/base.ts";
 import {
   existingResources,
   publicHttpTargetPorts,
   tcpRemovals,
 } from "../.railway/postgres-policy.ts";
-import defineInfrastructure from "../.railway/railway.ts";
+import defineApplications, {
+  partial as applicationsPartial,
+  defineInfrastructure,
+} from "../.railway/railway.ts";
 
 async function infrastructure(environment) {
   const definition = await defineInfrastructure(
@@ -170,7 +174,7 @@ test("whole-project IaC retains storage and wires services without embedding sec
     assert.equal(get("snapshot-gateway").deploy.healthcheckPath, "/healthz");
     assert.equal(get("snapshot-publisher").deploy.cronSchedule, "0 * * * *");
     assert.equal(get("snapshot-monitor").deploy.cronSchedule, "5 0 * * *");
-    assert.equal(get("rpc-cache").deploy.healthcheckPath, "/healthcheck");
+    assert.equal(get("rpc-cache").deploy.healthcheckPath, "/release-health");
     assert.deepEqual(get("rpc-cache").networking, {
       serviceDomains: {},
       customDomains: {},
@@ -381,7 +385,7 @@ test("production release uses trusted merged code and no PR Railway workflow or 
   assert(!ci.includes("plan.sourceTree !=="));
   assert(
     ci.includes(
-      'await require("./scripts/railway-release.cjs").apply({ github, context, core });'
+      'await require("./scripts/railway-release.cjs").deployApplications({ github, context, core });'
     )
   );
   assert.equal(
@@ -391,9 +395,9 @@ test("production release uses trusted merged code and no PR Railway workflow or 
   const cache = release.indexOf(
     "node scripts/check-cache-database-password.mjs"
   );
-  const plan = release.indexOf("- name: Plan production changes");
-  const apply = release.indexOf("- name: Apply reviewed production plan");
-  assert(plan >= 0 && plan < cache && cache < apply);
+  const plan = release.indexOf("- name: Apply and replan base infrastructure");
+  const apply = release.indexOf("- name: Apply and replan applications");
+  assert(cache >= 0 && cache < plan && plan < apply);
   const token = release.indexOf('test -n "$RAILWAY_API_TOKEN"');
   assert(token >= 0 && token < cache);
   assert(release.includes("cancel-in-progress: false"));
@@ -764,4 +768,81 @@ test("infrastructure apply blocks unsafe cache passwords without exposing creden
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("named stages partition the complete infrastructure and use native cross-partial references", async () => {
+  assert.equal(basePartial, "base");
+  assert.equal(applicationsPartial, "applications");
+  for (const environment of ["production", "preview"]) {
+    const context = createRailwayContext({ environment });
+    const base = (await defineBase(context)).resources.flat(Infinity);
+    const applications = (await defineApplications(context)).resources.flat(
+      Infinity
+    );
+    const full = (await defineInfrastructure(context)).resources.flat(Infinity);
+    assert.deepEqual(base.map((r) => r.address).sort(), [
+      "bucket.monitor-state",
+      "bucket.storage",
+      "database.Postgres",
+      "database.rpc-cache-postgres",
+      "group.Data",
+      "service.rpc-cache",
+      "volume.postgres-volume",
+      "volume.rpc-cache-postgres-volume",
+    ]);
+    assert.deepEqual(
+      [...base, ...applications].map((r) => r.address).sort(),
+      full.map((r) => r.address).sort()
+    );
+    assert(applications.every((r) => ["group", "service"].includes(r.type)));
+    const get = (name) => applications.find((r) => r.name === name);
+    for (const [name, key] of [
+      ["indexer", "DATABASE_URL"],
+      ["hasura", "HASURA_GRAPHQL_DATABASE_URL"],
+    ])
+      assert.deepEqual(get(name).variables[key], {
+        type: "literal",
+        value: "${{Postgres.DATABASE_URL}}",
+      });
+    for (const [name, bucket] of [
+      ["snapshot-publisher", "storage"],
+      ["snapshot-monitor", "storage"],
+      ["snapshot-gateway", "storage"],
+      ["indexer-monitor", "monitor-state"],
+    ])
+      for (const key of [
+        "BUCKET",
+        "ACCESS_KEY_ID",
+        "SECRET_ACCESS_KEY",
+        "REGION",
+        "ENDPOINT",
+      ])
+        assert.deepEqual(get(name).variables[key], {
+          type: "literal",
+          value: `\${{${bucket}.${key}}}`,
+        });
+    for (const service of [...base, ...applications].filter(
+      (r) => r.type === "service"
+    ))
+      assert.equal(service.source.checkSuites, true);
+  }
+});
+
+test("release health probes exactly the indexed start blocks", () => {
+  const expected = Object.fromEntries(
+    [
+      ...readFileSync("apps/indexer/config.yaml", "utf8").matchAll(
+        /^ {2}- id: (\d+)\n {4}start_block: (\d+)$/gm
+      ),
+    ].map((match) => [match[1], Number(match[2])])
+  );
+  const code = readFileSync("services/rpc-cache/release-health.go", "utf8");
+  const probes = Object.fromEntries(
+    [
+      ...code
+        .match(/var releaseProbeBlocks = map\[int\]int\{([\s\S]*?)\}/)[1]
+        .matchAll(/(\d+): (\d+)/g),
+    ].map((match) => [match[1], Number(match[2])])
+  );
+  assert.deepEqual(probes, expected);
 });

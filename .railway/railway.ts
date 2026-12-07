@@ -1,3 +1,4 @@
+import type { RailwayContext } from "railway/iac";
 import {
   bucket,
   database,
@@ -21,7 +22,10 @@ import {
 // explicitly declaring that omitted platform default as perpetual deploy drift.
 const productionEnvironmentId = "1b61e496-b565-42b4-9e5d-8096e28e13cd";
 
-export default defineRailway((ctx) => {
+export const partial = "applications";
+type Stage = "base" | "applications";
+
+function infrastructure(ctx: RailwayContext, stage?: Stage) {
   const production =
     ctx.isEnvironment("production") ||
     ctx.environmentId === productionEnvironmentId;
@@ -81,9 +85,17 @@ export default defineRailway((ctx) => {
         `http://\${{rpc-cache.RAILWAY_PRIVATE_DOMAIN}}:4000/pv/evm/${id}`,
       ])
     );
+  // Cross-partial references must be native Railway expressions, not SDK
+  // resource references to declarations absent from this partial.
+  const storageRef = (key: string) =>
+    stage === "applications" ? `\${{storage.${key}}}` : ref(storage, key);
+  const mainDatabaseUrl =
+    stage === "applications"
+      ? "${{Postgres.DATABASE_URL}}"
+      : ref(envioDatabase, "DATABASE_URL");
   const bucketVariables = Object.fromEntries(
     ["BUCKET", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "REGION", "ENDPOINT"].map(
-      (key) => [key, ref(storage, key)]
+      (key) => [key, storageRef(key)]
     )
   );
   const indexerMetricsUrl =
@@ -168,7 +180,7 @@ export default defineRailway((ctx) => {
     source,
     env: {
       PORT: "8080",
-      HASURA_GRAPHQL_DATABASE_URL: ref(envioDatabase, "DATABASE_URL"),
+      HASURA_GRAPHQL_DATABASE_URL: mainDatabaseUrl,
       HASURA_GRAPHQL_ADMIN_SECRET: ctx.shared.HASURA_GRAPHQL_ADMIN_SECRET,
     },
     build: {
@@ -191,7 +203,7 @@ export default defineRailway((ctx) => {
     env: {
       ...rpcUrls("ENVIO_RPC_URL_"),
       PORT: "9898",
-      DATABASE_URL: ref(envioDatabase, "DATABASE_URL"),
+      DATABASE_URL: mainDatabaseUrl,
       HASURA_GRAPHQL_ADMIN_SECRET: ctx.shared.HASURA_GRAPHQL_ADMIN_SECRET,
       HASURA_GRAPHQL_ENDPOINT:
         "http://${{hasura.RAILWAY_PRIVATE_DOMAIN}}:8080/v1/metadata",
@@ -226,11 +238,26 @@ export default defineRailway((ctx) => {
   const indexerMonitor = service("indexer-monitor", {
     source,
     env: {
-      BUCKET: ref(monitorState, "BUCKET"),
-      ENDPOINT: ref(monitorState, "ENDPOINT"),
-      REGION: ref(monitorState, "REGION"),
-      ACCESS_KEY_ID: ref(monitorState, "ACCESS_KEY_ID"),
-      SECRET_ACCESS_KEY: ref(monitorState, "SECRET_ACCESS_KEY"),
+      BUCKET:
+        stage === "applications"
+          ? "${{monitor-state.BUCKET}}"
+          : ref(monitorState, "BUCKET"),
+      ENDPOINT:
+        stage === "applications"
+          ? "${{monitor-state.ENDPOINT}}"
+          : ref(monitorState, "ENDPOINT"),
+      REGION:
+        stage === "applications"
+          ? "${{monitor-state.REGION}}"
+          : ref(monitorState, "REGION"),
+      ACCESS_KEY_ID:
+        stage === "applications"
+          ? "${{monitor-state.ACCESS_KEY_ID}}"
+          : ref(monitorState, "ACCESS_KEY_ID"),
+      SECRET_ACCESS_KEY:
+        stage === "applications"
+          ? "${{monitor-state.SECRET_ACCESS_KEY}}"
+          : ref(monitorState, "SECRET_ACCESS_KEY"),
       INDEXER_METRICS_URL: indexerMetricsUrl,
       ...(production && {
         DISCORD_WEBHOOK_URL: ctx.shared.DISCORD_WEBHOOK_URL,
@@ -345,8 +372,8 @@ export default defineRailway((ctx) => {
       dockerfilePath: "Dockerfile-rpc-cache",
       watchPatterns: ["/services/rpc-cache/**", "/Dockerfile-rpc-cache"],
     },
-    healthcheck: "/healthcheck",
-    healthcheckTimeout: 30,
+    healthcheck: "/release-health",
+    healthcheckTimeout: 300,
     replicas: { "us-west2": 1 },
     deploy: { restartPolicyMaxRetries: 1 },
   });
@@ -358,6 +385,23 @@ export default defineRailway((ctx) => {
   ]);
   const data = group("Data", [envioDatabase]);
   const publicGroup = group("Public", [snapshotGateway, frontend]);
+  const resources = {
+    base: [
+      cache,
+      cacheDatabase,
+      envioData,
+      cacheData,
+      storage,
+      monitorState,
+      data,
+    ],
+    applications: [
+      snapshotPublisher,
+      snapshotMonitor,
+      privateIndexing,
+      publicGroup,
+    ],
+  };
   const definition = {
     variables: {
       managed: true,
@@ -374,19 +418,10 @@ export default defineRailway((ctx) => {
         "RPC_CACHE_MAX_RPS",
       ],
     },
-    resources: [
-      snapshotPublisher,
-      snapshotMonitor,
-      cache,
-      cacheDatabase,
-      envioData,
-      cacheData,
-      storage,
-      monitorState,
-      privateIndexing,
-      data,
-      publicGroup,
-    ],
+    resources:
+      stage === undefined
+        ? [...resources.base, ...resources.applications]
+        : resources[stage],
   };
   // Apply native maps AFTER SDK normalization so its networking defaults cannot
   // replace the explicit CLI removals. TCP maps are sparse patches:
@@ -405,4 +440,10 @@ export default defineRailway((ctx) => {
     };
   }
   return project("protocol-visualizer", definition);
-});
+}
+
+export const defineInfrastructure = defineRailway((ctx) => infrastructure(ctx));
+export function defineStage(stage: Stage) {
+  return defineRailway((ctx) => infrastructure(ctx, stage));
+}
+export default defineStage("applications");

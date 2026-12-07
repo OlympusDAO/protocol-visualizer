@@ -13,11 +13,13 @@ consumers through the proxy.
 
 ## Infrastructure as Code
 
-[`.railway/railway.ts`](../.railway/railway.ts) defines the whole project:
+[`.railway/railway.ts`](../.railway/railway.ts) defines both named partials:
 all eight application services, both databases, both volumes, the snapshot and monitor-state buckets,
-production domains, and canvas groups. The main database uses the PostgreSQL
+production domains, and canvas groups. The `base` partial is selected by
+[`.railway/base.ts`](../.railway/base.ts); the default config selects
+`applications`. The main database uses the PostgreSQL
 `:18` image tag. The cache database uses a digest-pinned image.
-Main database source-image changes require the separately approved [production rebuild procedure](indexer-operations.md#database-major-version-rebuild).
+Both database images remain unchanged during automatic releases. Main database source-image changes require the separately approved [production rebuild procedure](indexer-operations.md#database-major-version-rebuild).
 IaC supplies service connections through Railway references.
 Provider URLs and operator secrets use `preserve()`; their values stay in Railway.
 Optional operator settings listed in `variables.ignore` remain outside IaC ownership.
@@ -102,16 +104,33 @@ Before activating automatic production releases:
 4. Supply all nine `UPSTREAM_RPC_URL_<id>` values on `rpc-cache` and verify its `RPC_CACHE_DATABASE_URL` reference to `rpc-cache-postgres.DATABASE_URL`. Existing databases must have URL-safe passwords before applying this reference; see [the password policy](../.railway/README.md).
 5. Preserve the other operator secrets listed below. Confirm the environment restrictions, secret placement and branch protections independently before enabling the token; repository code alone does not prove live settings or deployed privacy.
 
-IaC supplies all nine consumer RPC URLs. The production rollout must wait until
-the cache service passes private-network and provider checks. Otherwise, a whole-project
-apply switches consumers to an unready proxy. Do not merge the automatic apply
-workflow before this prerequisite is complete.
+IaC supplies all nine consumer RPC URLs. The base partial must converge and the
+cache must pass `/release-health` before applying those routes. Keep production
+storage and existing operational variables unchanged.
 
-For a new environment, provision the cache resources first through a reviewed,
-cache-only IaC plan or the Railway dashboard. Supply provider credentials manually
-on `rpc-cache`. Configure its Dockerfile as `Dockerfile-rpc-cache`, its healthcheck
-as `/healthcheck`, and its database references as shown in [rpc-cache.md](rpc-cache.md).
-Verify the proxy before the whole-project apply routes consumers through it.
+Before enabling the staged workflow, inspect named ownership in the verified
+Railway environment:
+
+```bash
+railway config partials list --json
+```
+
+If an existing resource is owned by `*`, stop. CLI 5.75 cannot transfer from
+whole-project ownership using the named-partial transfer command. Arrange a
+separately approved ownership migration with Railway, preserving service,
+volume and bucket identities. If another named owner exists, review the exact
+resource list and transfer preview before separate approval. A new environment
+with no owners may start with the base partial. Do not reset or remove resources
+as a migration shortcut. Verify Wait for CI is enabled on existing GitHub
+sources before activation; the CI inventory also rejects disabled checks.
+
+For a new environment, provision the cache database and both bucket instances
+through the Railway dashboard or separately reviewed native changes. Supply the
+nine provider credentials on `rpc-cache` before deploying it. If a bucket appears
+in the project catalog but has no instance in the target environment, provision
+the instance separately (CLI 5.75 issue #1346); do not apply consumers until both
+instances are present in `sjc`. Keep the existing database volume names and
+mounts. Configure the cache image and variables through the base partial.
 
 The scheduled/manual ABI sync runs only on `master` and declares the existing
 GitHub `production` environment with `deployment: false`. Read-only verification
@@ -227,9 +246,25 @@ infrastructure produces a native no-op. The job then:
 
 1. Waits for the newest exact-SHA Dependency Audit **push** run, managed CodeQL **dynamic** run (workflow `255339919`), and reported external checks/statuses. Missing/pending results time out; failed/cancelled/skipped required runs block release. It then rejects an outdated `master` SHA before dependency installation or Railway token use; the final pre-apply current-master check remains.
 2. Uses the locked shared bootstrap with dependencies for SDK evaluation. The earlier checkout only makes the declaration-only release module available to read-only gates; no dependency installation or Railway credential is used by those gates. A missing deployment token fails before the native plan or any other provider command.
-3. Runs native `railway config plan --environment "$RAILWAY_ENVIRONMENT_ID" --out <temporary-plan>` under umask 077, capturing stdout/stderr privately. The plan reads/evaluates/previews; it does not apply infrastructure changes. No PR plan, uploaded/downloaded artifact or cross-run state is used.
-4. After the fresh plan captures its ETag, checks the cache-password prerequisite once, before apply. Validates the saved plan, blocks bucket creates and main database image transitions, and rejects outdated releases if current `master` differs. Native saved-plan apply binds the environment, source tree, revision/ETag and hash; CI does not duplicate those checks in JavaScript.
-5. Applies that fresh local plan with the native CLI and accepts only `applied`/`noop` at the top level and for every change, never exit zero alone. No `--confirm-destructive` is supplied. Main PostgreSQL source-image changes require the separately approved [production rebuild procedure](indexer-operations.md#database-major-version-rebuild).
+3. Checks the existing cache database password once, without logging values.
+4. Checks partial ownership, bucket instances and live Wait for CI configuration.
+   Runs native `railway config plan --file .railway/base.ts --environment
+   "$RAILWAY_ENVIRONMENT_ID" --out <temporary-plan>` under umask 077. Blocks
+   bucket creation, persistent resource deletion and both database image changes.
+   Applies the saved plan, then requires an empty fresh base plan and confirms
+   the bucket instances. Native plan/apply binds environment, source tree, ETag
+   and hash; no PR plan or cross-run artifact is used.
+5. Archives the exact merged Git SHA, uploads only that source to `rpc-cache`,
+   and waits up to 15 minutes for the returned deployment ID to become active
+   with `SUCCESS`. Railway's `/release-health` activation probe checks writable
+   cache storage and historical balances on all nine indexed chains through the
+   local proxy, bypassing cached reads. A failing deployment stops the release.
+6. Generates a fresh native `applications` plan. Rechecks both bucket instances,
+   the cache deployment ID and current `master` before applying. Accepts only
+   native `applied`/`noop` at the result and per-change level; a final empty
+   applications replan is required. No `--confirm-destructive` is supplied.
+   The [database rebuild procedure](indexer-operations.md#database-major-version-rebuild)
+   remains separately approved.
 
 Plan and apply remain inside the CI dependency graph, serialized together with
 `railway-infrastructure-production`, without cancelling an active release. Both
@@ -249,7 +284,7 @@ settings. Some changes trigger builds, deployments or restarts; this is not mere
 a file upload. It performs no automatic database migration/reset. Application code
 continues through Railway GitHub autodeploys and watch patterns with `checkSuites: true`;
 verify effective "Wait for CI" settings and actual deployment health after release.
-The CI success message is not proof of live HTTP/TCP privacy or application readiness.
+The CI success message proves staged configuration convergence and cache activation, not complete live HTTP/TCP privacy or consumer readiness.
 The production push workflow does not automatically cancel an older run. Manual
 cancellation is not a deployment stop: Railway can ignore a cancelled workflow
 when another succeeded. Native IaC can start builds during apply, so this is not
@@ -260,7 +295,7 @@ The external gate retains latest-per-context commit-status checks, excluding
 Railway deployment statuses that wait for CI and its own workflow suite to avoid
 waiting on itself. Other workflow suites remain checked. The wait step allows
 35 minutes (the polling loop stops after about 30); the full release job allows
-60 minutes. Dependency Audit remains standalone, with same-repository PR comments
+75 minutes. Dependency Audit remains standalone, with same-repository PR comments
 and no fork token use. Routine production release is automatic; the native manual
 procedure below is only for separately approved maintenance/recovery, not a bypass
 for missing or failed release gates.
@@ -361,7 +396,7 @@ Use the repository-pinned native Railway CLI 5.75.0 and the repository-pinned No
 The target Railway environment must already exist.
 
 A plan reads Railway configuration without changing resources or service variables.
-An apply changes the whole environment described by `.railway/railway.ts`.
+An apply changes only the resources owned by the selected named partial.
 It can create resources, update variables, and trigger application deployments.
 It does not upload local application code. Application builds use their configured GitHub branch.
 
@@ -425,16 +460,16 @@ set +x
 umask 077
 touch railway-plan.json
 chmod 600 railway-plan.json
-railway config plan --environment <target-environment> --out railway-plan.json
+pnpm run plan:railway:base --environment <target-environment>
 ```
 
 Set this umask in the **current operator shell** before the first plan. Precreate the artifact with `touch` under 077 and restrict any pre-existing file with `chmod 600` before a native write; stop if these commands fail. CLI 5.75 uses ordinary file writes and does not itself establish owner-only permissions. Keep shell tracing/session logging disabled when handling private artifacts.
 
 The native CLI saves `railway-plan.json` for the explicitly selected environment.
-To select production explicitly, use `railway config plan --environment production --out railway-plan.json`.
+To select production explicitly, use `pnpm run plan:railway:base --environment production`.
 Pass the same environment to apply. Verify the target in the plan before continuing.
 
-For a terminal-only preview, run `railway config plan --environment <target-environment>`.
+For a terminal-only base preview, run `railway config plan --file .railway/base.ts --environment <target-environment>`.
 For a different artifact path, pass `--out <path>` to the same native command.
 The saved artifact pins the proposed changes and environment revision for the later apply.
 `railway-plan.json` is ignored by Git; Gitignore is not filesystem protection. Treat it as private even though terminal values are redacted. Archive only with owner-readable/writable file permissions (600) inside an owner-only directory (700).
@@ -445,10 +480,23 @@ Do not commit, share, or force-add the artifact.
 Verify the target environment, resource changes, and variable changes.
 Stop for unexpected deletions, database image changes, volume changes, or unrelated service changes.
 
-This is a whole-project plan. There is no `--service` or `--target` selector for this apply.
-It is not the cache-only bootstrap procedure. A reusable cache-only bootstrap command is not yet provided.
-The full apply also routes the indexer, publisher, and monitor through eRPC.
-Before that switch, supply all nine upstream credentials and verify the cache.
+The plan selects `base`; there is no `--service` or `--target` selector.
+Review both database images, volume identities and capacities, bucket instances,
+and cache variables before applying. The `applications` partial routes the
+indexer, publisher, and monitor through eRPC. Before that switch, supply all nine
+upstream credentials and verify the cache. After separately approved base
+apply, replan `base` and require no changes. Export the reviewed revision and
+explicitly deploy the cache in the selected environment; require `/release-health`
+HTTP 204 and the active deployment ID. Only then generate the applications plan:
+
+```bash
+pnpm run plan:railway --environment <target-environment>
+```
+
+Review and separately approve that saved plan. Require the same active cache
+before applying; replan applications and require no changes. Keep the publisher
+and monitors paused in an isolated rehearsal, check indexer resume on existing
+storage, and verify domains, data routes and progress before release.
 The manual values and automatic references are listed in [Automatic variables and manual secrets](#automatic-variables-and-manual-secrets).
 
 Variable diffs show the current value before the arrow and the desired value after it:
@@ -546,7 +594,7 @@ See [Deployment checks](#deployment-checks) and [the cache checks](rpc-cache.md#
 
 Restore previous application settings through a reviewed IaC change. Keep both
 databases, volumes, and the bucket in the definition. Omitting a resource from
-this whole-project file proposes deletion; the workflow blocks destructive
+its owning partial proposes deletion; the workflow blocks destructive
 applies. Never change the Envio database image major during this migration.
 Do not restore an old indexer image that resets the database at startup.
 For proxy failures, restore prior consumer RPC URLs while keeping cache storage.

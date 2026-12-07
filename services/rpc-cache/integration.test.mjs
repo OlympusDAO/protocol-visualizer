@@ -194,6 +194,7 @@ test("pinned eRPC read-through persistence, finality, isolation and safe errors"
   const throttleKernel = `0x${"e1".repeat(20)}`;
   const scratch = mkdtempSync(join(tmpdir(), "pv-rpc-throttle-"));
   let unknownFinality = true;
+  let blockReleaseProbe = true;
   const upstream = http.createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
@@ -217,6 +218,16 @@ test("pinned eRPC read-through persistence, finality, isolation and safe errors"
       counts.set(key, (counts.get(key) || 0) + 1);
       const params = rpc.params || [];
       const data = params[0]?.data;
+      if (
+        blockReleaseProbe &&
+        chainId === 4663 &&
+        rpc.method === "eth_getBalance"
+      )
+        return {
+          jsonrpc: "2.0",
+          id: rpc.id,
+          error: { code: -32000, message: "historical state unavailable" },
+        };
       if (
         rpc.method === "eth_call" &&
         ((throttleFailures.get(data) ?? 0) > 0 ||
@@ -427,6 +438,46 @@ test("pinned eRPC read-through persistence, finality, isolation and safe errors"
     await eventually(
       health,
       "eRPC did not start; inspect only this test container"
+    );
+    const releaseHealth = () =>
+      fetch(`${base}/release-health`, { signal: AbortSignal.timeout(6000) });
+    await eventually(
+      () =>
+        docker(
+          "exec",
+          pg,
+          "psql",
+          "-U",
+          "postgres",
+          "-Atc",
+          "SELECT to_regclass('rpc_cache')"
+        ) === "rpc_cache",
+      "Cache table did not initialize"
+    );
+    const setReadOnly = (mode) =>
+      docker(
+        "exec",
+        "-e",
+        "PGOPTIONS=-c default_transaction_read_only=off",
+        pg,
+        "psql",
+        "-U",
+        "postgres",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-Atc",
+        `ALTER DATABASE postgres SET default_transaction_read_only = ${mode}`
+      );
+    blockReleaseProbe = false;
+    setReadOnly("on");
+    assert.equal((await releaseHealth()).status, 503);
+    setReadOnly("off");
+    blockReleaseProbe = true;
+    assert.equal((await releaseHealth()).status, 503);
+    blockReleaseProbe = false;
+    await eventually(
+      async () => (await releaseHealth()).status === 204,
+      "Release health did not confirm the cache database and all nine routes"
     );
     let requestId = 0;
     const rpc = async (chainId, method, params) => {

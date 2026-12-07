@@ -1,0 +1,99 @@
+# Detect live configuration drift independently of production release eligibility.
+name: Railway config drift
+
+on:
+  schedule:
+    - cron: "30 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  plan:
+    name: Plan production drift
+    if: github.ref == 'refs/heads/master'
+    # Railway Wait for CI observes workflow suites on the commit. Keep drift
+    # failures visible in this job without failing the independent CI suite.
+    continue-on-error: true
+    environment:
+      name: production
+      deployment: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: railway-infrastructure-production
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - name: Require exact master ref
+        run: test "$GITHUB_REF" = refs/heads/master
+
+      - name: Defer drift during production reconciliation
+        id: release
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            const { data } = await github.rest.actions.listWorkflowRuns({
+              ...context.repo,
+              workflow_id: "ci.yml",
+              head_sha: context.sha,
+              event: "push",
+              per_page: 1,
+            });
+            const { data: master } = await github.rest.repos.getBranch({
+              ...context.repo,
+              branch: "master",
+            });
+            const check = master.commit.sha === context.sha && data.workflow_runs[0]?.status === "completed";
+            core.setOutput("check", String(check));
+            if (!check) core.notice("Drift check deferred for pending reconciliation or an outdated revision.");
+
+      - name: Checkout exact master revision
+        if: steps.release.outputs.check == 'true'
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+
+      - name: Bootstrap
+        if: steps.release.outputs.check == 'true'
+        uses: ./.github/actions/bootstrap
+
+      - name: Plan both production partials
+        if: steps.release.outputs.check == 'true'
+        env:
+          RAILWAY_PROJECT_ID: ${{ vars.RAILWAY_PROJECT_ID }}
+          RAILWAY_ENVIRONMENT_ID: ${{ vars.RAILWAY_ENVIRONMENT_ID }}
+          RAILWAY_PRODUCTION_ENVIRONMENT_ID: ${{ vars.RAILWAY_ENVIRONMENT_ID }}
+          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_DEPLOY_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$RAILWAY_API_TOKEN" || { echo "::error::Set the production environment-only RAILWAY_DEPLOY_TOKEN secret."; exit 1; }
+          test -n "$RAILWAY_PROJECT_ID" && test -n "$RAILWAY_ENVIRONMENT_ID" || { echo "::error::Set the production environment's RAILWAY_PROJECT_ID and RAILWAY_ENVIRONMENT_ID variables."; exit 1; }
+          overall_status=0
+          echo "## Railway configuration drift" >> "$GITHUB_STEP_SUMMARY"
+          for file in .railway/base.ts .railway/railway.ts; do
+            plan_status=0
+            # Native output can contain private values. Report only fixed status
+            # messages, never raw plans or artifacts from the production target.
+            railway config plan --file "$file" --environment "$RAILWAY_ENVIRONMENT_ID" --detailed-exit-code >/dev/null 2>&1 || plan_status=$?
+            case "$plan_status" in
+              0)
+                echo "$file: no drift."
+                echo "- $file: no drift." >> "$GITHUB_STEP_SUMMARY"
+                ;;
+              2)
+                echo "::error::$file: pending configuration changes. Review a fresh private plan using the Railway runbook."
+                echo "- $file: drift detected." >> "$GITHUB_STEP_SUMMARY"
+                if [ "$overall_status" -eq 0 ]; then overall_status=1; fi
+                ;;
+              *)
+                echo "::error::$file: native plan failed (exit $plan_status); raw output withheld."
+                echo "- $file: planning failed (exit $plan_status)." >> "$GITHUB_STEP_SUMMARY"
+                overall_status=$plan_status
+                ;;
+            esac
+          done
+          exit "$overall_status"

@@ -265,9 +265,32 @@ module.exports = {
             per_page: 100,
           }
         );
-        // This release job cannot finish until the gate returns.
+        // Drift is read-only and shares this job's concurrency group. Exclude
+        // its exact workflow suites, not checks with a matching display name.
+        const workflowRuns = await github.paginate(
+          github.rest.actions.listWorkflowRunsForRepo,
+          {
+            ...context.repo,
+            head_sha: context.sha,
+            per_page: 100,
+          }
+        );
+        const driftSuites = new Set(
+          workflowRuns
+            .filter(
+              (run) =>
+                run.head_sha === context.sha &&
+                run.path === ".github/workflows/railway-drift.yml" &&
+                ["schedule", "workflow_dispatch"].includes(run.event) &&
+                run.check_suite_id
+            )
+            .map((run) => run.check_suite_id)
+        );
+        // This release job and a queued drift job cannot finish until the gate returns.
         const checks = reportedChecks.filter(
-          (check) => check.check_suite?.id !== currentRun.check_suite_id
+          (check) =>
+            check.check_suite?.id !== currentRun.check_suite_id &&
+            !driftSuites.has(check.check_suite?.id)
         );
         const failedCheck = checks.find(
           (check) =>

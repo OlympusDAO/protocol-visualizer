@@ -314,7 +314,9 @@ compatible staged changes even though GitHub autodeploy waits for completed CI.
 
 The external gate retains latest-per-context commit-status checks, excluding
 Railway deployment statuses that wait for CI and its own workflow suite to avoid
-waiting on itself. Other workflow suites remain checked. The wait step allows
+waiting on itself. It also excludes suites belonging to the independent
+scheduled/manual `railway-drift.yml` workflow on the exact commit, so that a
+queued drift report cannot block reconciliation. Other workflow suites remain checked. The wait step allows
 35 minutes (the polling loop stops after about 30); the full release job allows
 75 minutes. Dependency Audit remains standalone, with same-repository PR comments
 and no fork token use. Routine production release is automatic; the native manual
@@ -330,7 +332,8 @@ gh api "repos/OlympusDAO/protocol-visualizer/commits/<merge-sha>/statuses" --pag
 ```
 
 Require all five `CI` source checks and the Image security and integration gate,
-plus no pending or failed external commit checks. For the exact production merge
+plus no pending or failed external commit checks apart from the independent drift
+workflow. For the exact production merge
 SHA, identify the newest `audit.yml` **push** run and managed CodeQL workflow
 `255339919` **dynamic** run; both must be completed with conclusion `success`.
 A successful scheduled/manual run or `workflow_dispatch` is not a substitute.
@@ -344,6 +347,7 @@ Commit statuses are newest first: review the first entry for each lowercase cont
 `protocol-visualizer - ` because those deployments wait for CI.
 Missing required runs are not a pass; obtain matching event/commit results
 before production release.
+
 Preview infrastructure/domain bootstrap requires separately approved operator
 work; PRs do not run authenticated production planning.
 
@@ -358,6 +362,29 @@ Preview branches follow Railway's PR metadata. No production custom domains are 
 previews. Operator secrets and generated Railway domains remain on Railway.
 A PR environment's databases survive ordinary redeploys and disappear when
 Railway deletes that temporary environment.
+
+### Scheduled configuration drift check
+
+The [Railway config drift workflow](../.github/workflows/railway-drift.yml) runs
+daily at 07:30 UTC and can be dispatched manually on `master`. It uses the same
+GitHub `production` environment variables and deployment secret, pinned tools
+and concurrency group as automatic reconciliation, without cancelling releases.
+It defers if its revision is outdated or the exact `master` push CI has not
+completed (including when the push run is missing). It checks after a failed
+completed release too, so an unapplied merge is visible.
+
+The job runs read-only native `railway config plan --detailed-exit-code` for
+both `.railway/base.ts` and `.railway/railway.ts` against the explicit production
+environment ID. Exit 0 means no drift, exit 2 means pending changes, and other
+nonzero exits mean planning failed. It checks both partials and the planning
+step exits nonzero if either reports drift or a planning error. The job is
+advisory (`continue-on-error: true`) because Railway Wait for CI considers
+workflow suites on the commit. An advisory failure must not block a pending
+application deployment. Inspect the job's error annotations and per-partial
+summary instead of treating workflow success as proof of no drift. Raw plans
+and diagnostic output are not published or stored as artifacts. Use the private
+native planning procedure below to inspect changes. The workflow never applies
+changes, and is not a PR or release gate.
 
 ### First-use public domains for PR environments
 

@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import vm from "node:vm";
 import { parse } from "yaml";
 
 const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
+const driftWorkflow = parse(
+  readFileSync(".github/workflows/railway-drift.yml", "utf8")
+);
 const required = [255339919, "audit.yml"];
 
 function releaseModule(sandbox) {
@@ -36,7 +42,8 @@ async function runGate(
   response,
   checks = [{ status: "completed", conclusion: "success" }],
   statuses = [],
-  branchHead = "merged-release"
+  branchHead = "merged-release",
+  workflowRuns = []
 ) {
   const match = workflow.match(
     / {6}- name: Wait for external checks\n[\s\S]*? {10}script: \|\n([\s\S]*?)(?=^ {6}- name:)/m
@@ -59,6 +66,11 @@ async function runGate(
     },
     github: {
       async paginate(method, args) {
+        if (method === "workflowRuns") {
+          assert.equal(args.head_sha, "merged-release");
+          assert.equal(args.per_page, 100);
+          return workflowRuns;
+        }
         assert.equal(args.ref, "merged-release");
         if (method === "statuses")
           return typeof statuses === "function"
@@ -85,6 +97,7 @@ async function runGate(
           },
         },
         actions: {
+          listWorkflowRunsForRepo: "workflowRuns",
           async getWorkflowRun(args) {
             assert.equal(args.run_id, 42);
             return { data: { check_suite_id: 100 } };
@@ -536,6 +549,225 @@ test("production apply excludes its own check suite without ignoring other apply
     ),
     /Timed out/
   );
+});
+
+test("the independent drift workflow cannot block production release reconciliation", async () => {
+  const driftRun = {
+    head_sha: "merged-release",
+    path: ".github/workflows/railway-drift.yml",
+    event: "schedule",
+    check_suite_id: 101,
+  };
+  const success = { status: "completed", conclusion: "success" };
+  const driftCheck = {
+    name: "Plan production drift",
+    status: "in_progress",
+    conclusion: null,
+    check_suite: { id: 101 },
+  };
+  for (const check of [
+    driftCheck,
+    { ...driftCheck, status: "completed", conclusion: "failure" },
+  ])
+    await runGate(() => [success], [check, success], [], undefined, [driftRun]);
+  // A similarly named check or a run for the wrong revision is not exempt.
+  for (const run of [
+    { ...driftRun, path: ".github/workflows/another.yml" },
+    { ...driftRun, head_sha: "other-release" },
+    { ...driftRun, event: "pull_request" },
+    { ...driftRun, check_suite_id: 102 },
+  ])
+    await assert.rejects(
+      runGate(
+        () => [success],
+        [
+          { ...driftCheck, status: "completed", conclusion: "failure" },
+          success,
+        ],
+        [],
+        undefined,
+        [run]
+      ),
+      /Plan production drift: failure/
+    );
+});
+
+test("scheduled drift is read-only, production-scoped and deferred until the matching master push settles", async () => {
+  assert.deepEqual(driftWorkflow.on, {
+    schedule: [{ cron: "30 7 * * *" }],
+    workflow_dispatch: null,
+  });
+  const job = driftWorkflow.jobs.plan;
+  assert.equal(job.if, "github.ref == 'refs/heads/master'");
+  assert.equal(job["continue-on-error"], true);
+  assert.deepEqual(job.environment, { name: "production", deployment: false });
+  assert.deepEqual(
+    job.concurrency,
+    parse(workflow).jobs["railway-apply"].concurrency
+  );
+  assert.deepEqual(driftWorkflow.permissions, {
+    contents: "read",
+    actions: "read",
+  });
+  const [ref, gate, checkout, bootstrap, plan] = job.steps;
+  assert.equal(ref.run, 'test "$GITHUB_REF" = refs/heads/master');
+  assert.deepEqual(checkout.with, {
+    "persist-credentials": false,
+    ref: "${{ github.sha }}",
+  });
+  assert.equal(bootstrap.uses, "./.github/actions/bootstrap");
+  for (const step of [checkout, bootstrap, plan])
+    assert.equal(step.if, `steps.${gate.id}.outputs.check == 'true'`);
+  assert.deepEqual(plan.env, {
+    RAILWAY_PROJECT_ID: "${{ vars.RAILWAY_PROJECT_ID }}",
+    RAILWAY_ENVIRONMENT_ID: "${{ vars.RAILWAY_ENVIRONMENT_ID }}",
+    RAILWAY_PRODUCTION_ENVIRONMENT_ID: "${{ vars.RAILWAY_ENVIRONMENT_ID }}",
+    RAILWAY_API_TOKEN: "${{ secrets.RAILWAY_DEPLOY_TOKEN }}",
+  });
+  for (const [sha, runs, expected] of [
+    ["exact-sha", [{ status: "completed", conclusion: "success" }], "true"],
+    ["exact-sha", [{ status: "completed", conclusion: "failure" }], "true"],
+    ["exact-sha", [{ status: "in_progress" }], "false"],
+    ["exact-sha", [], "false"],
+    ["newer-sha", [{ status: "completed" }], "false"],
+  ]) {
+    const outputs = [];
+    await vm.runInNewContext(`(async () => {${gate.with.script}\n})()`, {
+      context: {
+        repo: { owner: "fixture", repo: "fixture" },
+        sha: "exact-sha",
+      },
+      core: {
+        setOutput: (key, value) => outputs.push([key, value]),
+        notice() {},
+      },
+      github: {
+        rest: {
+          actions: {
+            async listWorkflowRuns(args) {
+              assert.equal(args.workflow_id, "ci.yml");
+              assert.equal(args.head_sha, "exact-sha");
+              assert.equal(args.event, "push");
+              assert.equal(args.per_page, 1);
+              return { data: { workflow_runs: runs } };
+            },
+          },
+          repos: {
+            async getBranch(args) {
+              assert.equal(args.branch, "master");
+              return { data: { commit: { sha } } };
+            },
+          },
+        },
+      },
+    });
+    assert.deepEqual(outputs, [["check", expected]]);
+  }
+});
+
+test("drift uses both native partial plans and reports only safe status summaries", () => {
+  const directory = mkdtempSync(join(tmpdir(), "pv-drift-fixture-"));
+  const log = join(directory, "calls");
+  const summary = join(directory, "summary");
+  const plan = driftWorkflow.jobs.plan.steps.at(-1).run;
+  try {
+    writeFileSync(
+      join(directory, "railway"),
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> "$CALLS"\nprintf 'fixture-private-plan-output\\n'\nprintf 'fixture-private-error\\n' >&2\ncase "$4" in\n  .railway/base.ts) exit "$BASE_STATUS";;\n  .railway/railway.ts) exit "$APP_STATUS";;\n  *) exit 99;;\nesac\n`,
+      { mode: 0o755 }
+    );
+    function run(base, applications, overrides = {}) {
+      writeFileSync(log, "");
+      writeFileSync(summary, "");
+      const result = spawnSync("bash", ["-c", plan], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${directory}:${process.env.PATH}`,
+          CALLS: log,
+          GITHUB_STEP_SUMMARY: summary,
+          RAILWAY_PROJECT_ID: "fixture-project",
+          RAILWAY_ENVIRONMENT_ID: "fixture-environment",
+          RAILWAY_API_TOKEN: "fixture-token",
+          BASE_STATUS: String(base),
+          APP_STATUS: String(applications),
+          ...overrides,
+        },
+      });
+      const output =
+        result.stdout + result.stderr + readFileSync(summary, "utf8");
+      assert(!output.includes("fixture-private"));
+      assert(!output.includes("fixture-token"));
+      return {
+        status: result.status,
+        output,
+        calls: readFileSync(log, "utf8").trim().split("\n").filter(Boolean),
+      };
+    }
+    const expectedCalls = [".railway/base.ts", ".railway/railway.ts"].map(
+      (file) =>
+        `config plan --file ${file} --environment fixture-environment --detailed-exit-code`
+    );
+    for (const [base, applications, status, reports] of [
+      [
+        0,
+        0,
+        0,
+        [".railway/base.ts: no drift", ".railway/railway.ts: no drift"],
+      ],
+      [
+        2,
+        0,
+        1,
+        [".railway/base.ts: drift detected", ".railway/railway.ts: no drift"],
+      ],
+      [
+        0,
+        2,
+        1,
+        [".railway/base.ts: no drift", ".railway/railway.ts: drift detected"],
+      ],
+      [
+        7,
+        2,
+        7,
+        [
+          ".railway/base.ts: planning failed (exit 7)",
+          ".railway/railway.ts: drift detected",
+        ],
+      ],
+      [
+        2,
+        9,
+        9,
+        [
+          ".railway/base.ts: drift detected",
+          ".railway/railway.ts: planning failed (exit 9)",
+        ],
+      ],
+    ]) {
+      const result = run(base, applications);
+      assert.equal(result.status, status);
+      assert.deepEqual(result.calls, expectedCalls);
+      for (const report of reports) assert(result.output.includes(report));
+    }
+    for (const name of [
+      "RAILWAY_PROJECT_ID",
+      "RAILWAY_ENVIRONMENT_ID",
+      "RAILWAY_API_TOKEN",
+    ]) {
+      const result = run(0, 0, { [name]: "" });
+      assert.equal(result.status, 1);
+      assert.deepEqual(result.calls, []);
+      assert(
+        result.output.includes(
+          name === "RAILWAY_API_TOKEN" ? "RAILWAY_DEPLOY_TOKEN" : name
+        )
+      );
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test("production apply blocks failed or pending external commit statuses", async () => {

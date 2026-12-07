@@ -99,7 +99,7 @@ the update. Do not clear production settings as part of preview recovery.
 Before activating automatic production releases:
 
 1. Create/configure the GitHub environment **`production`** with deployment branches explicitly limited to **`master`**. Configure repository/branch protection for reviewed merges and required source, image, dependency-audit and CodeQL checks; restrict bypasses, repository write/admin access and deployment permissions. For unattended releases, configure no required reviewer approvals; `deployment: false` is incompatible with custom deployment-protection apps. Master-only deployment branches and environment-only secrets remain required. A YAML environment reference does not establish these live protections.
-2. Add **`RAILWAY_DEPLOY_TOKEN` only as a secret of that environment**, with the least Railway workspace/API privileges needed for this project. Do not create a repository secret with that name. Separately approve and remove the old repository **`RAILWAY_TOKEN`** secret before activation; the workflow never falls back to it. Existing GitHub secret values cannot be retrieved to copy them: supply the credential securely through the authorized operator process. No secret/environment/ruleset changes are performed by this source edit.
+2. Configure `RAILWAY_PROJECT_ID` and `RAILWAY_ENVIRONMENT_ID` as configuration variables on the GitHub `production` environment. Use the verified Railway project ID and production environment ID, not the environment name; do not set repository-level copies. Add **`RAILWAY_DEPLOY_TOKEN` only as a secret of that environment**, with the least Railway workspace/API privileges needed for this project. Do not create a repository secret with that name. Separately approve and remove the old repository **`RAILWAY_TOKEN`** secret before activation; the workflow never falls back to it. Existing GitHub secret values cannot be retrieved to copy them: supply the credential securely through the authorized operator process.
 3. Provision and verify the private cache service and its separate database first.
 4. Supply all nine `UPSTREAM_RPC_URL_<id>` values on `rpc-cache` and verify its `RPC_CACHE_DATABASE_URL` reference to `rpc-cache-postgres.DATABASE_URL`. Existing databases must have URL-safe passwords before applying this reference; see [the password policy](../.railway/README.md).
 5. Preserve the other operator secrets listed below. Confirm the environment restrictions, secret placement and branch protections independently before enabling the token; repository code alone does not prove live settings or deployed privacy.
@@ -255,18 +255,30 @@ infrastructure produces a native no-op. The job then:
    the bucket instances. Native plan/apply binds environment, source tree, ETag
    and hash; no PR plan or cross-run artifact is used.
 5. Archives the exact merged Git SHA, uploads only that source to `rpc-cache`,
-   and waits up to 15 minutes for the returned deployment ID to become active
-   with `SUCCESS`. The first successful `/release-health` probe checks writable
-   cache storage and historical balances on all nine indexed chains through the
-   local proxy, bypassing cached reads. Later HTTP 204 responses confirm that
-   earlier activation check, not fresh runtime health. A failing deployment
-   stops the release.
+   and waits up to 15 minutes for the returned deployment ID to be the only
+   active deployment, with `SUCCESS`. It waits for any deployment overlap to
+   end. `/release-health` starts a bounded background activation pass. It
+   commits and reads back a uniquely keyed cache test row, upserts a new value
+   and reads it back, then removes that row (with a five-minute expiry if
+   cleanup is interrupted). It verifies historical
+   balances on all nine indexed chains through the local proxy, bypassing cached
+   reads. It waits for native network initialization, then paces probes and
+   retries transient errors within the four-minute pass, then rechecks storage
+   writes before activation. HTTP 503 means checks are pending or failed; a
+   subsequent request can retry a failed pass. Later HTTP 204 responses confirm the first successful
+   pass, not fresh runtime health. A failing deployment stops the release.
 6. Generates a fresh native `applications` plan. Rechecks both bucket instances,
-   the cache deployment ID immediately after the final current `master` check
-   and before applying. Accepts only native `applied`/`noop` at the result and
-   per-change level, with no error diagnostics or empty receipt for a nonempty
-   plan. Native receipts can combine field changes; a final empty
-   applications replan is required. No `--confirm-destructive` is supplied.
+   the exact cache deployment, then the current `master` and the sole active
+   successful cache deployment immediately before applying. Accepts only native
+   `applied`/`noop` at the result and per-change level, with no error diagnostics
+   or empty receipt for a nonempty plan. Native receipts can combine field
+   changes; a final empty applications replan is required. Rechecks the cache
+   deployment and `master` immediately after native apply and after convergence.
+   The saved plan binds
+   configuration, not the cache deployment ID or the GitHub branch head.
+   These checks are not atomic with apply: a detected change fails the release
+   but cannot undo an apply that already ran. Inspect the target before any
+   retry. No `--confirm-destructive` is supplied.
    The [database rebuild procedure](indexer-operations.md#database-major-version-rebuild)
    remains separately approved.
 
@@ -278,10 +290,15 @@ still apply, without GitHub deployment records for this job. Railway owns
 actual application deployment status. The job maps only the environment-only
 `RAILWAY_DEPLOY_TOKEN` to native `RAILWAY_API_TOKEN`; it never uses the old repository secret. The
 [activation prerequisites above](#bootstrap-and-migration) must be configured live.
-The target project is `d733dd5c-7076-48ad-ac8b-a147cb428300` and production environment
-`1b61e496-b565-42b4-9e5d-8096e28e13cd`. Both native plan and apply pass this exact environment ID from
-`RAILWAY_ENVIRONMENT_ID`, rather than the mutable name `production`, matching the
-cache precondition. IaC recognizes this pinned production ID even if Railway renames the environment; the name `production` still works for offline/self-hosted evaluation. These IDs select the destination; they do not restrict token permissions. Production application sources use `master`.
+The job reads `RAILWAY_PROJECT_ID` and `RAILWAY_ENVIRONMENT_ID` from the GitHub
+`production` environment's configuration variables at the provider steps. The
+project ID identifies the entire Railway project; the environment ID selects
+its production environment for the password check, plan, apply and cache upload.
+The IaC steps also pass the configured environment ID as
+`RAILWAY_PRODUCTION_ENVIRONMENT_ID`, so IaC identifies production even after a
+Railway rename. The name `production` still works for offline/self-hosted
+evaluation. These IDs select the destination; they do not restrict token
+permissions. Production application sources use `master`.
 
 Apply can change infrastructure **and** service/build/source/environment/network
 settings. Some changes trigger builds, deployments or restarts; this is not merely
@@ -363,11 +380,11 @@ In each service's Settings → Networking, choose **Generate Domain** and port 8
 or use the CLI with explicit project and environment selectors:
 
 ```bash
-railway domain --project d733dd5c-7076-48ad-ac8b-a147cb428300 --environment protocol-visualizer-pr-82 --service snapshot-gateway --port 8080
-railway domain --project d733dd5c-7076-48ad-ac8b-a147cb428300 --environment protocol-visualizer-pr-82 --service frontend --port 8080
+railway domain --project <project-id> --environment protocol-visualizer-pr-82 --service snapshot-gateway --port 8080
+railway domain --project <project-id> --environment protocol-visualizer-pr-82 --service frontend --port 8080
 ```
 
-Replace the environment name when setting up a different PR. Reuse existing
+Supply the verified project ID and replace the environment name when setting up a different PR. Reuse existing
 generated domains rather than creating replacements on every deployment.
 Planning rejects explicit generated or custom domain targets other than 8080
 on `frontend` and `snapshot-gateway`. Automatic/null targets remain allowed;
@@ -431,6 +448,9 @@ railway status
 
 Select `protocol-visualizer` if prompted. Verify the project and environment names.
 Native plan/apply commands use the linked project and an explicit target environment.
+If the Railway production environment has been renamed, export its verified ID
+as `RAILWAY_PRODUCTION_ENVIRONMENT_ID` before native IaC evaluation. Do not set
+this variable to the ID of the selected preview environment.
 The retained metrics/reset helpers print the project and environment names and IDs before their operation.
 For these helpers, the selector order is `--environment`, then `RAILWAY_ENVIRONMENT`, then the linked environment.
 Reset still requires an explicit selector because it removes indexer data.
@@ -490,19 +510,28 @@ and cache variables before applying. The `applications` partial routes the
 indexer, publisher, and monitor through eRPC. Before that switch, supply all nine
 upstream credentials and verify the cache. After separately approved base
 apply, replan `base` and require no changes. Export the reviewed revision and
-explicitly deploy the cache in the selected environment; require `/release-health`
-HTTP 204 and the active deployment ID. Later 204 responses confirm that
-activation check; use private RPC and metrics checks for current runtime health.
+explicitly upload only that source to the selected project, environment and
+`rpc-cache` service using `railway up <reviewed-source-directory> --path-as-root --detach --json --project <project-id> --environment <target-environment-id> --service <cache-service-id>`.
+Record the `deploymentId` returned by this upload. Wait until the cache service
+instance's `activeDeployments` contains only that exact ID with `SUCCESS`; an
+older deployment's health response does not qualify. Require HTTP 204 from the
+private `/release-health` endpoint and verify that the same sole active ID remains.
+Later 204 responses confirm that activation check; use private RPC and metrics
+checks for current runtime health.
 Only then generate the applications plan:
 
 ```bash
 pnpm run plan:railway --environment <target-environment>
 ```
 
-Review and separately approve that saved plan. Require the same active cache
-before applying; replan applications and require no changes. Keep the publisher
-and monitors paused in an isolated rehearsal, check indexer resume on existing
-storage, and verify domains, data routes and progress before release.
+Review and separately approve that saved plan. Recheck the reviewed revision and
+require the recorded deployment ID to be the sole active successful cache
+immediately before and after applying and after a fresh empty applications
+replan. Stop if either the revision or the active cache changes. Native apply
+does not atomically bind these checks and cannot undo already-applied changes;
+inspect the target before any retry. Keep the publisher and monitors paused in
+an isolated rehearsal, check indexer resume on existing storage, and verify
+domains, data routes and progress before release.
 The manual values and automatic references are listed in [Automatic variables and manual secrets](#automatic-variables-and-manual-secrets).
 
 Variable diffs show the current value before the arrow and the desired value after it:
@@ -567,7 +596,7 @@ CLI 5.75's saved-plan path can exit zero and print success for failed or partial
 
 Raw results, outputs, diagnostics and stderr can contain sensitive values. Do not print them to shared terminal/GitHub logs, commit them or upload them as artifacts. Keep them private and share only sanitized status/count evidence. The existing CI apply step captures both streams only in memory and checks the same accepted statuses before reporting success; it retains the exact native saved-plan/environment arguments.
 
-After an accepted result, generate a fresh **read-only plan** for the same project, environment and reviewed revision. Keep its artifact/output private too, for example with native `railway config plan --environment <target-environment> --out "$railway_apply_directory/verification-plan.json"` and private stdout/stderr capture. Review all remaining drift; do not infer convergence from the apply result alone.
+After an accepted result, generate a fresh **read-only plan** for the same partial, project, environment and reviewed revision. After applying `base`, use `railway config plan --file .railway/base.ts --environment <target-environment> --out "$railway_apply_directory/verification-plan.json"`. After applying `applications`, use the default file with `railway config plan --environment <target-environment> --out "$railway_apply_directory/verification-plan.json"`. Keep the artifact and captured stdout/stderr private. Require no changes in the replan; do not infer convergence from the apply result alone.
 
 Then complete the provider **HTTP/TCP** inventory for every service/database in that exact environment, including unknown/unexpected resources: generated HTTP domains, custom HTTP domains and TCP proxies/ports. Match frontend/gateway against the public allowlist and verify no private service has public domains/proxies. Verify actual public/private reachability and database mounts, effective PGDATA, TLS and persistence. After services are running, verify indexer `/docs`, `/openapi.json`, `/llms.txt` and `/llms-full.txt` return 404, `/healthz` returns 200 and readiness/indexing progress are appropriate for the deployment. During reindexing, native `/metrics` reports progress and catch-up; the [database rebuild sequence](indexer-operations.md#database-major-version-rebuild) controls when writers resume. See [security posture](security-posture.md) for trust boundaries. Source empty maps, a clean plan, process exit zero and success text cannot replace this verification. No native plan/apply/provider action is performed by this documentation change.
 

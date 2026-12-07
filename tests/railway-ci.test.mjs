@@ -174,6 +174,7 @@ test("production release checks out the exact push revision before read-only gat
   );
   assert(!apply.includes('install-dependencies: "false"'));
   const steps = parse(workflow).jobs["railway-apply"].steps;
+  assert.equal(parse(workflow).jobs["railway-apply"].env, undefined);
   assert.equal(
     parse(workflow).jobs["railway-apply"].if,
     "github.event_name == 'push' && github.ref == 'refs/heads/master'"
@@ -190,6 +191,19 @@ test("production release checks out the exact push revision before read-only gat
     "Deploy and verify merged cache",
     "Apply and replan applications",
   ];
+  for (const name of dependentSteps.slice(2)) {
+    const { env } = steps.find((step) => step.name === name);
+    assert.equal(env.RAILWAY_PROJECT_ID, "${{ vars.RAILWAY_PROJECT_ID }}");
+    assert.equal(
+      env.RAILWAY_ENVIRONMENT_ID,
+      "${{ vars.RAILWAY_ENVIRONMENT_ID }}"
+    );
+    if (name.startsWith("Apply and replan"))
+      assert.equal(
+        env.RAILWAY_PRODUCTION_ENVIRONMENT_ID,
+        "${{ vars.RAILWAY_ENVIRONMENT_ID }}"
+      );
+  }
   assert.deepEqual(
     steps.map((step) => step.name),
     [
@@ -215,6 +229,18 @@ test("production release checks out the exact push revision before read-only gat
     steps.find((step) => step.name === "Wait for external checks").env
       .MERGE_COMMIT_SHA,
     `\${{ github.sha }}`
+  );
+  const cacheStep = steps.find(
+    (step) => step.name === "Deploy and verify merged cache"
+  );
+  assert(
+    cacheStep.id,
+    "the verified cache step must publish its deployment ID"
+  );
+  assert.equal(
+    steps.find((step) => step.name === "Apply and replan applications").env
+      .RAILWAY_CACHE_DEPLOYMENT_ID,
+    `\${{ steps.${cacheStep.id}.outputs.deployment-id }}`
   );
   for (const step of steps)
     assert.equal(step["continue-on-error"] ?? false, false);
@@ -1012,7 +1038,8 @@ function cacheSnapshot(
   project,
   env,
   deploymentId,
-  healthcheckPath = "/release-health"
+  healthcheckPath = "/release-health",
+  activeDeployments = [{ id: deploymentId, status: "SUCCESS" }]
 ) {
   return {
     environment: {
@@ -1026,7 +1053,7 @@ function cacheSnapshot(
               serviceName: "rpc-cache",
               serviceId: "fixture-cache",
               healthcheckPath,
-              activeDeployments: [{ id: deploymentId, status: "SUCCESS" }],
+              activeDeployments,
             },
           },
         ],
@@ -1044,11 +1071,14 @@ test("the release admits only the healthy deployment from the exact cache source
     activeUnavailable = false,
     lateSuccess = false,
     neverActive = false,
+    overlapOnce = false,
+    alwaysOverlap = false,
   } = {}) {
     const calls = [];
     let polled = false;
     let inactiveSnapshotReturned = false;
     let activeSnapshotReturned = false;
+    let overlapReturned = false;
     let now = 0;
     const sandbox = {
       context: { repo: {}, sha: "exact-merge" },
@@ -1147,6 +1177,9 @@ test("the release admits only the healthy deployment from the exact cache source
             }
             const deploymentActive =
               polled && inactiveSnapshotReturned && !neverActive;
+            const overlap =
+              deploymentActive &&
+              (alwaysOverlap || (overlapOnce && !overlapReturned));
             const data = deploymentQuery
               ? {
                   deployment: {
@@ -1160,9 +1193,16 @@ test("the release admits only the healthy deployment from the exact cache source
                   "fixture-project",
                   "fixture-env",
                   deploymentActive ? "uploaded-cache" : "old-cache",
-                  healthcheckPath
+                  healthcheckPath,
+                  overlap
+                    ? [
+                        { id: "old-cache", status: "SUCCESS" },
+                        { id: "uploaded-cache", status: "SUCCESS" },
+                      ]
+                    : undefined
                 );
             if (data.deployment) polled = true;
+            else if (overlap) overlapReturned = true;
             else if (deploymentActive) {
               activeSnapshotReturned = true;
               if (lateSuccess) now += 15 * 60_000;
@@ -1180,6 +1220,9 @@ test("the release admits only the healthy deployment from the exact cache source
     ["deployment-id", "uploaded-cache"],
   ]);
   assert.deepEqual(await deploy({ activeUnavailable: true }), [
+    ["deployment-id", "uploaded-cache"],
+  ]);
+  assert.deepEqual(await deploy({ overlapOnce: true }), [
     ["deployment-id", "uploaded-cache"],
   ]);
   await assert.rejects(
@@ -1202,6 +1245,10 @@ test("the release admits only the healthy deployment from the exact cache source
     deploy({ neverActive: true }),
     /Timed out waiting for the merged cache deployment/
   );
+  await assert.rejects(
+    deploy({ alwaysOverlap: true }),
+    /Timed out waiting for the merged cache deployment/
+  );
 });
 
 async function stagedApply(stage, options = {}) {
@@ -1214,6 +1261,10 @@ async function stagedApply(stage, options = {}) {
     stagedChanges = null,
     disableWaitDuringPlan = false,
     replaceAfterCache = false,
+    activeOverlap = false,
+    replaceDuringApply = false,
+    replaceDuringReplan = false,
+    advanceMasterDuringCacheLookup,
   } = options;
   const calls = [];
   const change = {
@@ -1223,15 +1274,22 @@ async function stagedApply(stage, options = {}) {
   };
   let changes = [change];
   let cacheReplaced = false;
+  let cacheLookups = 0;
+  let branchAdvanced = false;
   const sandbox = {
     context: { repo: {}, sha: "exact-merge" },
     github: {
       rest: {
         repos: {
           getBranch: async () => {
+            calls.push("master");
             if (replaceAfterCache && calls.includes("cache"))
               cacheReplaced = true;
-            return { data: { commit: { sha: "exact-merge" } } };
+            return {
+              data: {
+                commit: { sha: branchAdvanced ? "newer-merge" : "exact-merge" },
+              },
+            };
           },
         },
       },
@@ -1310,13 +1368,23 @@ async function stagedApply(stage, options = {}) {
               };
             }
             calls.push("cache");
+            cacheLookups++;
+            if (cacheLookups === advanceMasterDuringCacheLookup)
+              branchAdvanced = true;
             return {
               status: 0,
               stdout: JSON.stringify({
                 data: cacheSnapshot(
                   "fixture-project",
                   "fixture-env",
-                  cacheReplaced ? "superseded" : activeCache
+                  cacheReplaced ? "superseded" : activeCache,
+                  undefined,
+                  activeOverlap
+                    ? [
+                        { id: activeCache, status: "SUCCESS" },
+                        { id: "another-cache", status: "SUCCESS" },
+                      ]
+                    : undefined
                 ),
               }),
             };
@@ -1335,10 +1403,13 @@ async function stagedApply(stage, options = {}) {
           if (args[1] === "plan") {
             calls.push("plan");
             assert.equal(args.includes(".railway/base.ts"), stage === "base");
+            if (replaceDuringReplan && calls.includes("apply"))
+              cacheReplaced = true;
             return { status: 0 };
           }
           assert.equal(args[1], "apply");
           calls.push("apply");
+          if (replaceDuringApply) cacheReplaced = true;
           if (!nonconvergent) changes = [];
           return {
             status: 0,
@@ -1363,25 +1434,36 @@ async function stagedApply(stage, options = {}) {
 
 test("native staged release requires converged base, bucket instances, and active cache before applications", async () => {
   assert.deepEqual(await stagedApply("base"), [
+    "master",
     "ownership",
     "inventory",
     "plan",
     "inventory",
+    "master",
+    "master",
     "apply",
     "plan",
+    "master",
     "inventory",
   ]);
   assert.deepEqual(await stagedApply("applications"), [
     "plan",
+    "master",
     "inventory",
     "cache",
+    "master",
     "cache",
     "apply",
+    "cache",
+    "master",
     "plan",
+    "master",
+    "cache",
+    "master",
   ]);
   await assert.rejects(stagedApply("base", { owner: "*" }), (error) => {
     assert.match(error.message, /ownership requires migration/);
-    assert.deepEqual(error.calls, ["ownership"]);
+    assert.deepEqual(error.calls, ["master", "ownership"]);
     return true;
   });
   await assert.rejects(
@@ -1404,12 +1486,43 @@ test("native staged release requires converged base, bucket instances, and activ
     [{ missingBucket: true }, /bucket instance/],
     [{ checkSuites: false }, /Wait for CI/],
     [{ stagedChanges: 1 }, /staged changes/],
-    [{ activeCache: "superseded" }, /no longer active/],
-    [{ replaceAfterCache: true }, /no longer active/],
+    [{ activeCache: "superseded" }, /no longer the sole active/],
+    [{ replaceAfterCache: true }, /no longer the sole active/],
+    [{ activeOverlap: true }, /no longer the sole active/],
+    [{ advanceMasterDuringCacheLookup: 1 }, /branch advanced/],
   ]) {
     await assert.rejects(stagedApply("applications", options), (error) => {
       assert.match(error.message, reason);
       assert(!error.calls.includes("apply"));
+      return true;
+    });
+  }
+  for (const [options, reason, lastCalls] of [
+    [
+      { replaceDuringApply: true },
+      /changed during application apply/,
+      ["apply", "cache"],
+    ],
+    [
+      { replaceDuringReplan: true },
+      /changed after application apply/,
+      ["plan", "master", "cache"],
+    ],
+    [
+      { advanceMasterDuringCacheLookup: 2 },
+      /branch advanced/,
+      ["apply", "cache", "master"],
+    ],
+    [
+      { advanceMasterDuringCacheLookup: 4 },
+      /branch advanced/,
+      ["plan", "master", "cache", "master"],
+    ],
+  ]) {
+    await assert.rejects(stagedApply("applications", options), (error) => {
+      assert.match(error.message, reason);
+      assert(error.calls.includes("apply"));
+      assert.deepEqual(error.calls.slice(-lastCalls.length), lastCalls);
       return true;
     });
   }

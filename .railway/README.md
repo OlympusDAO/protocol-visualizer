@@ -54,6 +54,10 @@ See the [automatic CI gates and release recovery](../docs/railway-self-hosting.m
 for planning/apply on every reviewed merge into `master`, environment-only deployment credentials,
 activation prerequisites and queued-release recovery. PRs have no production token
 or live plan; source policy does not prove live GitHub protections or deployed privacy.
+The production job reads the target project and environment IDs from GitHub's
+`production` environment variables. For local native plans against a renamed
+production environment, set `RAILWAY_PRODUCTION_ENVIRONMENT_ID` to its verified
+ID; do not use the selected preview's ID.
 
 For local native plan/review/apply, private artifact permissions and deployment
 acceptance, use the [operator runbook](../docs/railway-self-hosting.md#manual-iac-plan-and-deployment).

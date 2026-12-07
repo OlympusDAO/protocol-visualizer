@@ -411,6 +411,7 @@ test("database planning preserves larger volumes and rejects incomplete lookups"
   const directory = mkdtempSync(join(tmpdir(), "pv-password-policy-"));
   const executable = join(directory, "railway");
   const originalPath = process.env.PATH;
+  const originalProductionId = process.env.RAILWAY_PRODUCTION_ENVIRONMENT_ID;
   const ctx = createRailwayContext({ environmentId: "fixture-environment" });
   const environments = ["production", "protocol-visualizer-pr-97"];
   const render = (environment) =>
@@ -452,23 +453,30 @@ test("database planning preserves larger volumes and rejects incomplete lookups"
     );
   try {
     process.env.PATH = `${directory}:${originalPath}`;
+    process.env.RAILWAY_PRODUCTION_ENVIRONMENT_ID = "fixture-production";
     fixture(response(["Postgres", "rpc-cache-postgres"]));
     const production = await defineInfrastructure(
       createRailwayContext({
         environment: "production",
-        environmentId: "1b61e496-b565-42b4-9e5d-8096e28e13cd",
+        environmentId: "fixture-production",
       })
     );
     const renamedProduction = await defineInfrastructure(
       createRailwayContext({
         environment: "renamed-production",
-        environmentId: "1b61e496-b565-42b4-9e5d-8096e28e13cd",
+        environmentId: "fixture-production",
       })
     );
     assert.deepEqual(
       JSON.parse(JSON.stringify(renamedProduction)),
       JSON.parse(JSON.stringify(production))
     );
+    const preview = await render("protocol-visualizer-pr-97");
+    const frontend = JSON.parse(JSON.stringify(preview))
+      .resources.flat(Infinity)
+      .find((resource) => resource.name === "frontend");
+    assert.deepEqual(frontend.networking.customDomains ?? {}, {});
+    assert.equal(frontend.source.branch, undefined);
     assert.deepEqual(
       [...existingResources(ctx).tcpPorts.keys()],
       ["Postgres", "rpc-cache-postgres"]
@@ -718,6 +726,9 @@ test("database planning preserves larger volumes and rejects incomplete lookups"
   } finally {
     if (originalPath === undefined) delete process.env.PATH;
     else process.env.PATH = originalPath;
+    if (originalProductionId === undefined)
+      delete process.env.RAILWAY_PRODUCTION_ENVIRONMENT_ID;
+    else process.env.RAILWAY_PRODUCTION_ENVIRONMENT_ID = originalProductionId;
     rmSync(directory, { recursive: true, force: true });
   }
 });

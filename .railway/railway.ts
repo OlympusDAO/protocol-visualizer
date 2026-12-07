@@ -20,15 +20,15 @@ import {
 // Secret values remain in Railway; IaC owns connections, not provider credentials.
 // Long-running services inherit Railway's ON_FAILURE default. CLI 5.71 treats
 // explicitly declaring that omitted platform default as perpetual deploy drift.
-const productionEnvironmentId = "1b61e496-b565-42b4-9e5d-8096e28e13cd";
-
 export const partial = "applications";
 type Stage = "base" | "applications";
 
 function infrastructure(ctx: RailwayContext, stage?: Stage) {
+  const productionEnvironmentId = process.env.RAILWAY_PRODUCTION_ENVIRONMENT_ID;
   const production =
     ctx.isEnvironment("production") ||
-    ctx.environmentId === productionEnvironmentId;
+    (Boolean(productionEnvironmentId) &&
+      ctx.environmentId === productionEnvironmentId);
   const source = github("OlympusDAO/protocol-visualizer", {
     // Explicit undefined overrides the SDK's "main" default for PR environments.
     branch: production ? "master" : undefined,

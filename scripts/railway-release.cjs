@@ -32,7 +32,7 @@ async function verifyCurrentMaster({ github, context }) {
   });
   if (branch.commit.sha !== context.sha)
     throw new Error(
-      "Production branch advanced; refusing an outdated queued apply."
+      "Production branch advanced; refusing to continue an outdated release."
     );
 }
 
@@ -78,13 +78,22 @@ function cacheInstance() {
 
 function cacheDeploymentActive(deploymentId) {
   try {
-    return cacheInstance().activeDeployments.some(
-      ({ id, status }) => id === deploymentId && status === "SUCCESS"
+    const active = cacheInstance().activeDeployments;
+    return (
+      active.length === 1 &&
+      active[0]?.id === deploymentId &&
+      active[0]?.status === "SUCCESS"
     );
   } catch (error) {
     if (error instanceof RailwayApiError) return undefined;
     throw error;
   }
+}
+
+function verifyCacheDeployment(message) {
+  const deploymentId = process.env.RAILWAY_CACHE_DEPLOYMENT_ID;
+  if (!deploymentId || cacheDeploymentActive(deploymentId) !== true)
+    throw new Error(message);
 }
 
 function readSavedPlan() {
@@ -458,16 +467,18 @@ module.exports = {
     await module.exports.plan(release);
     await module.exports.verify(release);
     verifyBasePrerequisites();
-    const deploymentId = process.env.RAILWAY_CACHE_DEPLOYMENT_ID;
-    if (!deploymentId || cacheDeploymentActive(deploymentId) !== true)
-      throw new Error(
-        "The verified cache deployment is no longer active; refusing application apply."
-      );
+    verifyCacheDeployment(
+      "The verified cache deployment is no longer the sole active successful deployment; refusing application apply."
+    );
     await module.exports.apply(release);
     await module.exports.plan(release);
     await module.exports.verify(release);
     if (readSavedPlan().changeSet.changes.length)
       throw new Error("Applications still have pending changes after apply.");
+    verifyCacheDeployment(
+      "The verified cache deployment changed after application apply; inspect the target before any retry."
+    );
+    await verifyCurrentMaster(release);
   },
   async plan({ core, base = false }) {
     if (!process.env.RAILWAY_PROJECT_ID || !process.env.RAILWAY_ENVIRONMENT_ID)
@@ -570,15 +581,15 @@ module.exports = {
       throw new Error(
         "Set the production environment-only RAILWAY_DEPLOY_TOKEN secret."
       );
+    const savedPlan = readSavedPlan();
     await verifyCurrentMaster({ github, context });
     if (!base) {
-      const deploymentId = process.env.RAILWAY_CACHE_DEPLOYMENT_ID;
-      if (!deploymentId || cacheDeploymentActive(deploymentId) !== true)
-        throw new Error(
-          "The verified cache deployment is no longer active; refusing application apply."
-        );
+      // Recheck the cache immediately after the final master lookup. Neither
+      // lookup is atomic with native apply, which binds configuration only.
+      verifyCacheDeployment(
+        "The verified cache deployment is no longer the sole active successful deployment; refusing application apply."
+      );
     }
-    const savedPlan = readSavedPlan();
     // Native 5.75 saved-plan apply can exit zero on failed/partial results.
     // Keep both streams private: outputs/diagnostics can contain secrets.
     const applied = require("node:child_process").spawnSync(
@@ -603,6 +614,12 @@ module.exports = {
       throw new Error(
         "Native Railway apply failed; raw output withheld. Verify the target before any retry."
       );
+    if (!base) {
+      verifyCacheDeployment(
+        "The verified cache deployment changed during application apply; inspect the target before any retry."
+      );
+      await verifyCurrentMaster({ github, context });
+    }
     let result;
     try {
       result = JSON.parse(applied.stdout);

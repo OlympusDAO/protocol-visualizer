@@ -25,16 +25,12 @@ function railwayApi(query, variables) {
   }
 }
 
-async function masterIsCurrent({ github, context }) {
+async function verifyCurrentMaster({ github, context }) {
   const { data: branch } = await github.rest.repos.getBranch({
     ...context.repo,
     branch: "master",
   });
-  return branch.commit.sha === context.sha;
-}
-
-async function verifyCurrentMaster(release) {
-  if (!(await masterIsCurrent(release)))
+  if (branch.commit.sha !== context.sha)
     throw new Error(
       "Production branch advanced; refusing to continue an outdated release."
     );

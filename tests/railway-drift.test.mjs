@@ -52,6 +52,7 @@ async function check({
 } = {}) {
   const directory = fs.mkdtempSync(join(tmpdir(), "pv-railway-drift-test-"));
   const calls = [];
+  let attempts = 0;
   const notes = [];
   const summary = [];
   let headReads = 0;
@@ -77,6 +78,7 @@ async function check({
       assert.equal(name, "node:child_process");
       return {
         spawnSync(command, args, options) {
+          attempts++;
           assert.equal(command, "railway");
           assert.deepEqual([...options.stdio], ["ignore", "pipe", "pipe"]);
           assert.equal(options.env._, "railway");
@@ -180,7 +182,7 @@ async function check({
       [],
       "private native plans must be removed"
     );
-    return { calls, summary: summary.join("\n"), headReads };
+    return { calls, attempts, summary: summary.join("\n"), headReads };
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -199,7 +201,7 @@ test("clean plans and failed production CI are reported independently", async ()
       result.summary.includes("Production CI completed without success"),
       ciFailed
     );
-    assert(result.headReads >= 4);
+    assert.equal(result.headReads, 4);
   }
 });
 
@@ -230,7 +232,7 @@ test("missing or ambiguous descriptors fail closed without Railway access", asyn
     [],
     [{ file: ".railway/railway.ts" }],
     [{ partial: null }],
-    [stagedPlans[0], stagedPlans[0]],
+    [stagedPlans[0], { ...stagedPlans[0], partial: "applications" }],
     [stagedPlans[0], { ...stagedPlans[1], partial: "base" }],
   ]) {
     const result = await check({
@@ -238,6 +240,7 @@ test("missing or ambiguous descriptors fail closed without Railway access", asyn
       expectedError: /plan descriptors are invalid/,
     });
     assert.deepEqual(result.calls, []);
+    assert.equal(result.attempts, 0);
     assert.match(
       result.summary,
       /Unverifiable: explicit Railway plan descriptors/
@@ -343,7 +346,10 @@ test("wrong or malformed production project token refuses all plans", async () =
     {
       tokenResult: {
         status: 0,
-        stdout: JSON.stringify({ errors: [{ message: privateMarker }] }),
+        stdout: JSON.stringify({
+          data: { projectToken: target },
+          errors: [{ message: privateMarker }],
+        }),
       },
     },
   ]) {
@@ -351,9 +357,13 @@ test("wrong or malformed production project token refuses all plans", async () =
       ...input,
       expectedError: /target verification failed/,
     });
-    assert(
-      !result.calls.includes("base") && !result.calls.includes("applications")
-    );
+    const missingCredential =
+      input.token === "" ||
+      input.deployToken ||
+      input.project === "" ||
+      input.environment === "";
+    assert.equal(result.attempts, missingCredential ? 0 : 1);
+    assert.deepEqual(result.calls, missingCredential ? [] : ["target"]);
     assert.match(
       result.summary,
       /Unverifiable: production project token or target/
@@ -370,11 +380,12 @@ test("superseded master is deferred before credential access or between partials
       "merged-release",
       "merged-release",
       "newer-release",
-      "newer-release",
+      new Error(privateMarker),
     ],
   });
   assert.deepEqual(mid.calls, ["target", "base"]);
   assert.match(mid.summary, /Deferred: master advanced during planning/);
+  assert.equal(mid.headReads, 3);
   const final = await check({
     heads: [
       "merged-release",

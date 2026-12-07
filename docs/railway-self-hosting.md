@@ -375,6 +375,15 @@ the exact SHA, uses the locked tools and rechecks the push CI and master before
 credential access. Completed failed CI is reported explicitly and still checked
 for unapplied configuration if the commit is eligible.
 
+The shared lock prevents native drift plans and production applies from running
+at the same time. Preflight and lock acquisition are not atomic: if preflight
+sees completed push CI and a rerun for the same SHA acquires the lock first, the
+drift plan can queue behind an apply that is waiting for Railway Wait for CI.
+The post-lock recheck cannot resolve this while the drift plan is queued. Avoid
+rerunning completed push CI for the same SHA while its drift workflow is pending.
+If this race occurs, inspect both GitHub runs and the Railway deployment status
+before taking recovery action; do not cancel an active apply or retry blindly.
+
 The drift job uses `RAILWAY_TOKEN`, a production-scoped Railway project token,
 not `RAILWAY_DEPLOY_TOKEN`. It verifies the token's project, environment ID and
 exact `production` name against the configured target before planning. It runs

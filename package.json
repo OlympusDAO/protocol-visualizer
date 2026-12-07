@@ -74,7 +74,7 @@
   "packageManager": "pnpm@11.28.13",
   "engines": {
     "bun": "use-pnpm",
-    "node": ">=24.22.3 <25",
+    "node": ">=24.23.0 <25",
     "npm": "use-pnpm",
     "pnpm": ">=11.28.13 <12",
     "yarn": "use-pnpm"

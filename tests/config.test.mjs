@@ -643,7 +643,7 @@ test("Indexer monitor image deploys only its production app on the pinned non-ro
   const runtime = stages.find((stage) => /^FROM base AS runtime$/m.test(stage));
   assert.match(
     base,
-    /^FROM node:\d+\.\d+\.\d+-alpine@sha256:[0-9a-f]{64} AS base$/m
+    /^FROM node:\d+\.\d+\.\d+-alpine\d+\.\d+@sha256:[0-9a-f]{64} AS base$/m
   );
   assert(build);
   assert(runtime);

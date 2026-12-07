@@ -569,10 +569,14 @@ test("the independent drift workflow cannot block production release reconciliat
     driftCheck,
     { ...driftCheck, status: "completed", conclusion: "failure" },
   ])
-    await runGate(() => [success], [check, success], [], undefined, [driftRun]);
+    for (const path of [driftRun.path, `${driftRun.path}@master`])
+      await runGate(() => [success], [check, success], [], undefined, [
+        { ...driftRun, path },
+      ]);
   // A similarly named check or a run for the wrong revision is not exempt.
   for (const run of [
     { ...driftRun, path: ".github/workflows/another.yml" },
+    { ...driftRun, path: ".github/workflows/another.yml@master" },
     { ...driftRun, head_sha: "other-release" },
     { ...driftRun, event: "pull_request" },
     { ...driftRun, check_suite_id: 102 },

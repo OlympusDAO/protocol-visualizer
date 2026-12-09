@@ -455,7 +455,7 @@ test("advisory PR comment reports current unfixed findings without executing PR 
     stale = false,
     fork = false,
     incomplete = false,
-    pendingOnce = false,
+    pendingReads = 0,
   } = {}) {
     const writes = [];
     let runReads = 0;
@@ -472,7 +472,7 @@ test("advisory PR comment reports current unfixed findings without executing PR 
             assert.equal(args.head_sha, sha);
             assert.equal(args.event, "pull_request");
             const current =
-              pendingOnce && runReads++ === 0
+              runReads++ < pendingReads
                 ? { ...run, status: "in_progress" }
                 : run;
             return { data: { workflow_runs: [current] } };
@@ -543,7 +543,11 @@ test("advisory PR comment reports current unfixed findings without executing PR 
   assert.match(created.body, /fixture-head/);
   assert.match(created.body, /CVE-2000-0001.*&lt;1&gt;/);
   assert.doesNotMatch(created.body, /do not report/);
-  assert.equal((await comment({ pendingOnce: true }))[0][0], "create");
+  assert.equal((await comment({ pendingReads: 135 }))[0][0], "create");
+  await assert.rejects(
+    comment({ pendingReads: 240 }),
+    /timed out waiting for image CI/
+  );
   assert.deepEqual(await comment({ findings: false }), []);
   assert.deepEqual(await comment({ stale: true }), []);
   assert.deepEqual(await comment({ fork: true }), []);

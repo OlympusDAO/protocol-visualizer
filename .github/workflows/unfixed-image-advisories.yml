@@ -16,7 +16,7 @@ jobs:
     # workflow, never check out or execute PR code with a write token.
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 125
     continue-on-error: true
     permissions:
       actions: read
@@ -31,13 +31,14 @@ jobs:
             const pr = context.payload.pull_request;
             if (context.eventName !== "pull_request" || pr.head.repo?.full_name !== repository || pr.base.repo?.full_name !== repository) return;
             let run;
-            for (let attempt = 0; attempt < 135; attempt++) {
+            // Allow a queued runner as well as the image jobs' 45-minute execution window.
+            for (let attempt = 0; attempt < 240; attempt++) {
               const {data} = await github.rest.actions.listWorkflowRuns({
                 ...context.repo, workflow_id: "security-scan.yml", head_sha: pr.head.sha, event: "pull_request", per_page: 10,
               });
               run = data.workflow_runs.find(run => run.head_sha === pr.head.sha && run.head_branch === pr.head.ref && run.head_repository?.full_name === repository);
               if (run?.status === "completed") break;
-              await new Promise(resolve => setTimeout(resolve, 20000));
+              await new Promise(resolve => setTimeout(resolve, 30000));
             }
             if (run?.status !== "completed") throw new Error("Image advisory report timed out waiting for image CI.");
             if (run.conclusion === "cancelled") return;

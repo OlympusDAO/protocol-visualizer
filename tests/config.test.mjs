@@ -374,7 +374,7 @@ test("Dependency audit skips fork PRs and uses the pinned action for same-reposi
   assert(ciWorkflow.includes("branches: [master]"));
   assert(!ciWorkflow.includes("uses: ./.github/workflows/audit.yml"));
   assert(auditWorkflow.includes("branches: [master]"));
-  assert(auditWorkflow.includes('cron: "0 0 * * 1"'));
+  assert.deepEqual(parse(auditWorkflow).on.schedule, [{ cron: "0 0 * * *" }]);
 });
 
 test("Compose includes the Railway-like snapshot services", () => {

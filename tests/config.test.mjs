@@ -638,7 +638,31 @@ test("Dockerfiles remove package managers from runtime images", () => {
   }
 
   const indexer = dockerfileContent("Dockerfile-indexer");
-  assert(indexer.includes("gcr.io/distroless/nodejs24-debian13@sha256:"));
+  assert.match(
+    indexer,
+    /^FROM node:\d+\.\d+\.\d+-trixie-slim@sha256:[0-9a-f]{64} AS base$/m
+  );
+  assert.match(indexer, /^FROM base AS runtime$/m);
+  assert.match(
+    indexer,
+    /--only-upgrade\s+\\\s+libc-bin libc6 libssl3t64 libzstd1 openssl-provider-legacy/
+  );
+  for (const tool of [
+    "npm",
+    "npx",
+    "corepack",
+    "pnpm",
+    "pnpx",
+    "yarn",
+    "yarnpkg",
+  ]) {
+    assert(
+      indexer.includes(`/usr/local/bin/${tool}`),
+      `Dockerfile-indexer must remove ${tool}`
+    );
+  }
+  assert.match(indexer, /^USER nonroot$/m);
+  assert.match(indexer, /useradd --uid 65532 --gid 65532/);
   assert(
     !indexer.includes('CMD ["pnpm"'),
     "Dockerfile-indexer should not use pnpm as runtime command"

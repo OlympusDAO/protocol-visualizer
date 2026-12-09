@@ -146,7 +146,7 @@ test("indexer image runs Tini as PID 1 and supports a non-root administrative sh
         name,
         "/bin/sh",
         "-c",
-        'exec /nodejs/bin/node -e \'console.log(JSON.stringify({node:process.version,uid:process.getuid(),pid1:require("node:fs").readFileSync("/proc/1/comm","utf8").trim()}))\''
+        'exec /usr/local/bin/node -e \'console.log(JSON.stringify({node:process.version,uid:process.getuid(),pid1:require("node:fs").readFileSync("/proc/1/comm","utf8").trim()}))\''
       )
     );
     assert.equal(

@@ -904,34 +904,6 @@
       }
     },
     {
-      "abi": "mainnet/BLVaultManagerLido.json",
-      "abiHash": "674ef69e79c1e37f2cddedba12ea4d6edc76d162786d7b3a5ebb0f7905465f59",
-      "abiSource": "etherscan",
-      "address": "0xafe729d57d2CC58978C2e01b4EC39C47FB7C4b23",
-      "chain": "mainnet",
-      "chainId": 1,
-      "contractName": "BLVaultManagerLido",
-      "label": "BLVaultManagerLido",
-      "origin": {
-        "env": ["olympus.policies.BLVaultManagerLido"],
-        "kernel": "POLICY"
-      }
-    },
-    {
-      "abi": "mainnet/BLVaultManagerLusd.json",
-      "abiHash": "c92e52d38ae45ac0e7a44840696c19a80e3b39c98953794adba4068186b7062f",
-      "abiSource": "etherscan",
-      "address": "0xF451c45C7a26e2248a0EA02382579Eb4858cAdA1",
-      "chain": "mainnet",
-      "chainId": 1,
-      "contractName": "BLVaultManagerLusd",
-      "label": "BLVaultManagerLusd",
-      "origin": {
-        "env": ["olympus.policies.BLVaultManagerLusd"],
-        "kernel": "POLICY"
-      }
-    },
-    {
       "abi": "mainnet/BondCallback.json",
       "abiHash": "42b0f0a93a5d2d2a6231464f7785b632f8d39ef1b0ef796a313ec6aaa5d13859",
       "abiSource": "etherscan",
@@ -1272,20 +1244,6 @@
       "version": "1.0"
     },
     {
-      "abi": "mainnet/Distributor.json",
-      "abiHash": "7e1267af0b34273bc269c7d174ad3fb21facb14d773013bd37ec540651808be9",
-      "abiSource": "etherscan",
-      "address": "0x27e606fdb5C922F8213dC588A434BF7583697866",
-      "chain": "mainnet",
-      "chainId": 1,
-      "contractName": "Distributor",
-      "label": "Distributor",
-      "origin": {
-        "env": ["olympus.policies.Distributor"],
-        "kernel": "POLICY"
-      }
-    },
-    {
       "abi": "mainnet/ERC4626Price.json",
       "abiHash": "c15630ba266dd62238b405904d9fa40c5f65c12edd686cb107b562aaebce92e4",
       "abiSource": "etherscan",
@@ -1488,20 +1446,6 @@
         "kernel": "POLICY"
       },
       "version": "1.7"
-    },
-    {
-      "abi": "mainnet/OlympusHeartV1_6.json",
-      "abiHash": "7324e27c6ddfbd4f6ee013c71c2a03f8169abb03f1553aba5846a0fc9b2bbfe9",
-      "abiSource": "etherscan",
-      "address": "0xf7602C0421c283A2fc113172EBDf64C30F21654D",
-      "chain": "mainnet",
-      "chainId": 1,
-      "contractName": "OlympusHeart",
-      "label": "OlympusHeartV1_6",
-      "origin": {
-        "kernel": "POLICY"
-      },
-      "version": "1.6"
     },
     {
       "abi": "mainnet/OlympusMinter.json",
@@ -2883,6 +2827,13 @@
       "reason": "Inactive policy: isActive() returns false."
     },
     {
+      "address": "0x27e606fdb5C922F8213dC588A434BF7583697866",
+      "chain": "mainnet",
+      "chainId": 1,
+      "env": ["olympus.policies.Distributor"],
+      "reason": "Inactive policy: isActive() returns false."
+    },
+    {
       "address": "0x3024ceabec7e120647ad585bd5836eb13d247de7",
       "chain": "sepolia",
       "chainId": 11155111,
@@ -2909,12 +2860,6 @@
       "chainId": 1,
       "env": ["olympus.legacy.OlympusAuthority"],
       "reason": "RPC eth_getCode returns no bytecode at this address."
-    },
-    {
-      "address": "0x50f441a3387625bDA8B8081cE3fd6C04CC48C0A2",
-      "chain": "mainnet",
-      "chainId": 1,
-      "reason": "Shut down on 2025-11-30: locallyActive() returns false, and the Heart calls EmissionManager v1.2 instead."
     },
     {
       "address": "0x6CA1a916e883c7ce2BFBcF59dc70F2c1EF9dac6e",
@@ -2949,6 +2894,20 @@
       "chain": "berachain",
       "chainId": 80094,
       "env": ["olympus.policies.CrossChainBridge"],
+      "reason": "Inactive policy: isActive() returns false."
+    },
+    {
+      "address": "0xF451c45C7a26e2248a0EA02382579Eb4858cAdA1",
+      "chain": "mainnet",
+      "chainId": 1,
+      "env": ["olympus.policies.BLVaultManagerLusd"],
+      "reason": "Inactive policy: isActive() returns false."
+    },
+    {
+      "address": "0xafe729d57d2CC58978C2e01b4EC39C47FB7C4b23",
+      "chain": "mainnet",
+      "chainId": 1,
+      "env": ["olympus.policies.BLVaultManagerLido"],
       "reason": "Inactive policy: isActive() returns false."
     },
     {

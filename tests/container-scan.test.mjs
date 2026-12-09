@@ -22,7 +22,7 @@ import {
   service,
 } from "railway/iac";
 import { parse } from "yaml";
-import defineInfrastructure from "../.railway/railway.ts";
+import { defineInfrastructure } from "../.railway/railway.ts";
 import { ownedImages } from "../scripts/container.mjs";
 import {
   imageInventory,
@@ -312,7 +312,7 @@ test("owned scans use local tags and leave unfixed filtering to Trivy config", (
   const external = fixture(t);
   writeFileSync(
     path.join(external.directory, ".railway/railway.ts"),
-    'import { redis } from "railway/iac"; export default () => ({ resources: [redis("cache")] });'
+    'import { redis } from "railway/iac"; export const defineInfrastructure = () => ({ resources: [redis("cache")] });'
   );
   assert.equal(
     external.run("scripts/scan-runtime-images.mjs", [], {

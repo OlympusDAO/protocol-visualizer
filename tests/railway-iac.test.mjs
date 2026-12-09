@@ -11,12 +11,17 @@ import { tmpdir } from "node:os";
 import { join, matchesGlob } from "node:path";
 import { test } from "node:test";
 import { createRailwayContext } from "railway/iac";
+import { parse } from "yaml";
+import defineBase, { partial as basePartial } from "../.railway/base.ts";
 import {
   existingResources,
   publicHttpTargetPorts,
   tcpRemovals,
 } from "../.railway/postgres-policy.ts";
-import defineInfrastructure from "../.railway/railway.ts";
+import defineApplications, {
+  partial as applicationsPartial,
+  defineInfrastructure,
+} from "../.railway/railway.ts";
 
 async function infrastructure(environment) {
   const definition = await defineInfrastructure(
@@ -170,7 +175,7 @@ test("whole-project IaC retains storage and wires services without embedding sec
     assert.equal(get("snapshot-gateway").deploy.healthcheckPath, "/healthz");
     assert.equal(get("snapshot-publisher").deploy.cronSchedule, "0 * * * *");
     assert.equal(get("snapshot-monitor").deploy.cronSchedule, "5 0 * * *");
-    assert.equal(get("rpc-cache").deploy.healthcheckPath, "/healthcheck");
+    assert.equal(get("rpc-cache").deploy.healthcheckPath, "/release-health");
     assert.deepEqual(get("rpc-cache").networking, {
       serviceDomains: {},
       customDomains: {},
@@ -381,7 +386,7 @@ test("production release uses trusted merged code and no PR Railway workflow or 
   assert(!ci.includes("plan.sourceTree !=="));
   assert(
     ci.includes(
-      'await require("./scripts/railway-release.cjs").apply({ github, context, core });'
+      'await require("./scripts/railway-release.cjs").deployApplications({ github, context, core });'
     )
   );
   assert.equal(
@@ -391,9 +396,9 @@ test("production release uses trusted merged code and no PR Railway workflow or 
   const cache = release.indexOf(
     "node scripts/check-cache-database-password.mjs"
   );
-  const plan = release.indexOf("- name: Plan production changes");
-  const apply = release.indexOf("- name: Apply reviewed production plan");
-  assert(plan >= 0 && plan < cache && cache < apply);
+  const plan = release.indexOf("- name: Apply and replan base infrastructure");
+  const apply = release.indexOf("- name: Apply and replan applications");
+  assert(cache >= 0 && cache < plan && plan < apply);
   const token = release.indexOf('test -n "$RAILWAY_API_TOKEN"');
   assert(token >= 0 && token < cache);
   assert(release.includes("cancel-in-progress: false"));
@@ -406,6 +411,7 @@ test("database planning preserves larger volumes and rejects incomplete lookups"
   const directory = mkdtempSync(join(tmpdir(), "pv-password-policy-"));
   const executable = join(directory, "railway");
   const originalPath = process.env.PATH;
+  const originalProductionId = process.env.RAILWAY_PRODUCTION_ENVIRONMENT_ID;
   const ctx = createRailwayContext({ environmentId: "fixture-environment" });
   const environments = ["production", "protocol-visualizer-pr-97"];
   const render = (environment) =>
@@ -447,23 +453,30 @@ test("database planning preserves larger volumes and rejects incomplete lookups"
     );
   try {
     process.env.PATH = `${directory}:${originalPath}`;
+    process.env.RAILWAY_PRODUCTION_ENVIRONMENT_ID = "fixture-production";
     fixture(response(["Postgres", "rpc-cache-postgres"]));
     const production = await defineInfrastructure(
       createRailwayContext({
         environment: "production",
-        environmentId: "1b61e496-b565-42b4-9e5d-8096e28e13cd",
+        environmentId: "fixture-production",
       })
     );
     const renamedProduction = await defineInfrastructure(
       createRailwayContext({
         environment: "renamed-production",
-        environmentId: "1b61e496-b565-42b4-9e5d-8096e28e13cd",
+        environmentId: "fixture-production",
       })
     );
     assert.deepEqual(
       JSON.parse(JSON.stringify(renamedProduction)),
       JSON.parse(JSON.stringify(production))
     );
+    const preview = await render("protocol-visualizer-pr-97");
+    const frontend = JSON.parse(JSON.stringify(preview))
+      .resources.flat(Infinity)
+      .find((resource) => resource.name === "frontend");
+    assert.deepEqual(frontend.networking.customDomains ?? {}, {});
+    assert.equal(frontend.source.branch, undefined);
     assert.deepEqual(
       [...existingResources(ctx).tcpPorts.keys()],
       ["Postgres", "rpc-cache-postgres"]
@@ -713,6 +726,9 @@ test("database planning preserves larger volumes and rejects incomplete lookups"
   } finally {
     if (originalPath === undefined) delete process.env.PATH;
     else process.env.PATH = originalPath;
+    if (originalProductionId === undefined)
+      delete process.env.RAILWAY_PRODUCTION_ENVIRONMENT_ID;
+    else process.env.RAILWAY_PRODUCTION_ENVIRONMENT_ID = originalProductionId;
     rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -764,4 +780,88 @@ test("infrastructure apply blocks unsafe cache passwords without exposing creden
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("named stages partition the complete infrastructure and use native cross-partial references", async () => {
+  assert.equal(basePartial, "base");
+  assert.equal(applicationsPartial, "applications");
+  for (const environment of ["production", "preview"]) {
+    const context = createRailwayContext({ environment });
+    const base = (await defineBase(context)).resources.flat(Infinity);
+    const applications = (await defineApplications(context)).resources.flat(
+      Infinity
+    );
+    const full = (await defineInfrastructure(context)).resources.flat(Infinity);
+    assert.deepEqual(base.map((r) => r.address).sort(), [
+      "bucket.monitor-state",
+      "bucket.storage",
+      "database.Postgres",
+      "database.rpc-cache-postgres",
+      "group.Data",
+      "service.rpc-cache",
+      "volume.postgres-volume",
+      "volume.rpc-cache-postgres-volume",
+    ]);
+    assert.deepEqual(
+      [...base, ...applications].map((r) => r.address).sort(),
+      full.map((r) => r.address).sort()
+    );
+    assert(applications.every((r) => ["group", "service"].includes(r.type)));
+    const get = (name) => applications.find((r) => r.name === name);
+    for (const [name, key] of [
+      ["indexer", "DATABASE_URL"],
+      ["hasura", "HASURA_GRAPHQL_DATABASE_URL"],
+    ])
+      assert.deepEqual(get(name).variables[key], {
+        type: "literal",
+        value: "${{Postgres.DATABASE_URL}}",
+      });
+    for (const [name, bucket] of [
+      ["snapshot-publisher", "storage"],
+      ["snapshot-monitor", "storage"],
+      ["snapshot-gateway", "storage"],
+      ["indexer-monitor", "monitor-state"],
+    ])
+      for (const key of [
+        "BUCKET",
+        "ACCESS_KEY_ID",
+        "SECRET_ACCESS_KEY",
+        "REGION",
+        "ENDPOINT",
+      ])
+        assert.deepEqual(get(name).variables[key], {
+          type: "literal",
+          value: `\${{${bucket}.${key}}}`,
+        });
+    for (const service of [...base, ...applications].filter(
+      (r) => r.type === "service"
+    ))
+      assert.equal(service.source.checkSuites, true);
+  }
+});
+
+test("release health probes exactly the indexed start blocks", () => {
+  const { chains } = parse(readFileSync("apps/indexer/config.yaml", "utf8"));
+  const expected = Object.fromEntries(
+    chains.map(({ id, start_block }) => [id, start_block])
+  );
+  const code = readFileSync("services/rpc-cache/release-health.go", "utf8");
+  const executableEntries = code
+    .match(/var releaseProbeBlocks = map\[int\]int\{([\s\S]*?)\}/)[1]
+    .replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
+  const entries = executableEntries
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      const match = entry.match(/^(\d+)\s*:\s*(\d+)$/);
+      assert(
+        match,
+        "release probe entries must contain literal integer chain IDs and start blocks"
+      );
+      return [match[1], Number(match[2])];
+    });
+  const probes = Object.fromEntries(entries);
+  assert.equal(entries.length, Object.keys(probes).length);
+  assert.deepEqual(probes, expected);
 });

@@ -128,7 +128,7 @@ For an existing database with a password containing URI-special characters,
 coordinate a password rotation in PostgreSQL and its Railway variables before
 replacing the encoded literal URI with the database reference. Changing the
 `POSTGRES_PASSWORD` variable alone does not rotate an initialized database role.
-Review a cache-only plan and verify private cache metrics and database sessions
+Review the base partial plan and verify private cache metrics and database sessions
 afterward. No database or volume deletion is needed. Production credential changes
 require separate approval; keep the storage resize separate.
 
@@ -393,8 +393,9 @@ must pass without the old exception before cutover.
 The whole-project definition and merge workflow are documented in
 [railway-self-hosting.md](railway-self-hosting.md). PRs run offline checks without
 production credentials or a live plan. After a relevant reviewed merge to `master`,
-CI gates a fresh private temporary native plan and automatic apply from that exact
-trusted revision.
+CI gates fresh private native plans and staged automatic applies from that exact
+trusted revision. The base partial converges first, the cache deploys and passes
+`/release-health`, then the applications partial applies and converges.
 Application GitHub autodeploys continue according to watch patterns.
 Preview infrastructure is applied explicitly against the linked target
 environment; it is not auto-applied on each PR commit.
@@ -409,20 +410,39 @@ since sealed production variables are not copied into previews.
 ## Deployment order and rollback checklist
 
 - Confirm the current image passes security checks before cutover.
-- Review the whole-project plan for the target environment. Apply through the
+- Review the base partial plan for the target environment. Apply through the
   merge workflow for production or an approved operator action for a preview.
 - Set the cache service variables after creation, then deploy the service.
 - Check `rpc-cache-postgres` storage, backups, and connectivity, then the private
   `rpc-cache` deployment. Keep one replica and no public domain or TCP proxy.
 - For each chain, verify the real provider's chain ID, finalized head, archive
   reads, and log limits. Send a numeric finalized historical request twice and
-  check `X-ERPC-Cache: MISS` then `HIT`. Check `/healthcheck` and private metrics.
-- Update all nine consumer URLs on indexer, publisher, and monitor. Keep the
+  check `X-ERPC-Cache: MISS` then `HIT`. Check `/healthcheck`, `/release-health`
+  and private metrics. `/release-health` requires a committed cache-table insert
+  and upsert, with separate successful read-backs, before checking all nine
+  historical routes and repeats the storage check before activation. The unique,
+  reserved key is outside normal cache entries;
+  the probe deletes only its own row, with a five-minute expiry if cleanup is
+  interrupted.
+  The activation pass runs in the background for up to four minutes, returning
+  503 while pending or if its database or RPC checks fail. It lets native
+  network initialization use the shared credits first, then paces historical
+  probes across one-second rate-limit windows and retries transient errors
+  within the pass, including at the minimum supported RPC budget. Each request
+  can wait up to eRPC's configured network timeout or the remaining pass time,
+  whichever is shorter.
+  A failed pass can be retried by subsequent health requests. Later 204
+  responses confirm the first successful pass, not a new runtime check.
+  Use private RPC requests and metrics to verify current health.
+- Plan/apply the applications partial to update all nine consumer URLs on indexer, publisher, and monitor. Keep the
   Envio DB, token, and HyperSync mode. Deploy the consumer images with the resume
   wrapper. Verify progress advances and snapshots publish normally.
 - On proxy problems, stop consumers, restore their previous server-side provider
   URLs, and restart with the **resume-capable image**. Keep the cache DB intact.
   Do not roll back to the old automatic-reset wrapper. Rolling back eRPC requires
-  checking cache-schema compatibility or restoring a cache backup; never discard
+  checking cache-schema compatibility or restoring a cache backup. An older
+  image without `/release-health` also requires restoring its supported
+  `/healthcheck` path through separately approved maintenance; the staged
+  release requires `/release-health` again before routing consumers. Never discard
   Envio state to recover the proxy. Cache deletion is a separate deliberate
   operation, not part of a normal rollback.

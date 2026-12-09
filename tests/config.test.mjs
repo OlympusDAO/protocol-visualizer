@@ -6,7 +6,7 @@ import { test } from "node:test";
 
 import { createRailwayContext } from "railway/iac";
 import { parse } from "yaml";
-import defineInfrastructure from "../.railway/railway.ts";
+import { defineInfrastructure } from "../.railway/railway.ts";
 
 const railwayServices = defineInfrastructure(
   createRailwayContext({ environment: "production" })
@@ -87,28 +87,28 @@ test("snapshot pre-deploy commands fail on missing RPC settings and validate wit
       "publish.js",
       "production",
       "DISCORD_WEBHOOK_URL",
-      "1b61e496-b565-42b4-9e5d-8096e28e13cd",
+      "fixture-production",
     ],
     [
       "snapshot-monitor",
       "index.js",
       "production",
       "DISCORD_WEBHOOK_URL",
-      "1b61e496-b565-42b4-9e5d-8096e28e13cd",
+      "fixture-production",
     ],
     [
       "snapshot-publisher",
       "publish.js",
       "renamed-production",
       "DISCORD_WEBHOOK_URL_PREVIEW",
-      "1b61e496-b565-42b4-9e5d-8096e28e13cd",
+      "fixture-production",
     ],
     [
       "snapshot-monitor",
       "index.js",
       "renamed-production",
       "DISCORD_WEBHOOK_URL_PREVIEW",
-      "1b61e496-b565-42b4-9e5d-8096e28e13cd",
+      "fixture-production",
     ],
     [
       "snapshot-publisher",
@@ -643,7 +643,7 @@ test("Indexer monitor image deploys only its production app on the pinned non-ro
   const runtime = stages.find((stage) => /^FROM base AS runtime$/m.test(stage));
   assert.match(
     base,
-    /^FROM node:\d+\.\d+\.\d+-alpine@sha256:[0-9a-f]{64} AS base$/m
+    /^FROM node:\d+\.\d+\.\d+-alpine\d+\.\d+@sha256:[0-9a-f]{64} AS base$/m
   );
   assert(build);
   assert(runtime);

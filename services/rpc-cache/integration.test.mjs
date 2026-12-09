@@ -11,6 +11,7 @@ import { join } from "node:path";
 import "../../apps/indexer/scripts/register-typescript.mjs";
 import { test } from "node:test";
 import { inspect, promisify } from "node:util";
+import { parse } from "yaml";
 
 const runFile = promisify(execFile);
 const zeroWord = `0x${"00".repeat(32)}`;
@@ -78,6 +79,14 @@ const dependencyCases = [
 }));
 
 const ids = [1, 10, 42161, 8453, 80094, 4663, 11155111, 421614, 84532];
+const releaseBlocks = new Map(
+  parse(
+    readFileSync(
+      new URL("../../apps/indexer/config.yaml", import.meta.url),
+      "utf8"
+    )
+  ).chains.map(({ id, start_block }) => [id, `0x${start_block.toString(16)}`])
+);
 const keyFor = (value) =>
   JSON.stringify(value, (_key, v) =>
     v && typeof v === "object" && !Array.isArray(v)
@@ -107,8 +116,8 @@ const dockerLogs = (name) => {
   return `${result.stdout}${result.stderr}`;
 };
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-async function eventually(check, message) {
-  for (let i = 0; i < 100; i++) {
+async function eventually(check, message, attempts = 100) {
+  for (let i = 0; i < attempts; i++) {
     try {
       if (await check()) return;
     } catch {}
@@ -180,7 +189,8 @@ test("indexer image loads every handler and its runtime imports offline", () => 
 });
 
 test("pinned eRPC read-through persistence, finality, isolation and safe errors", {
-  timeout: 300_000,
+  // The one-credit startup may require native upstream initialization retries.
+  timeout: 480_000,
 }, async () => {
   const prefix = `pv-rpc-test-${process.pid}-${Date.now()}`;
   const counts = new Map();
@@ -194,6 +204,9 @@ test("pinned eRPC read-through persistence, finality, isolation and safe errors"
   const throttleKernel = `0x${"e1".repeat(20)}`;
   const scratch = mkdtempSync(join(tmpdir(), "pv-rpc-throttle-"));
   let unknownFinality = true;
+  let blockReleaseProbe = true;
+  let slowReleaseProbe = false;
+  let slowReleaseRequests = 0;
   const upstream = http.createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
@@ -217,6 +230,17 @@ test("pinned eRPC read-through persistence, finality, isolation and safe errors"
       counts.set(key, (counts.get(key) || 0) + 1);
       const params = rpc.params || [];
       const data = params[0]?.data;
+      if (
+        blockReleaseProbe &&
+        chainId === 4663 &&
+        rpc.method === "eth_getBalance" &&
+        params[1] === releaseBlocks.get(chainId)
+      )
+        return {
+          jsonrpc: "2.0",
+          id: rpc.id,
+          error: { code: -32000, message: "historical state is not available" },
+        };
       if (
         rpc.method === "eth_call" &&
         ((throttleFailures.get(data) ?? 0) > 0 ||
@@ -350,6 +374,19 @@ test("pinned eRPC read-through persistence, finality, isolation and safe errors"
     const data = JSON.parse(raw);
     const response = Array.isArray(data) ? data.map(respond) : respond(data);
     if (
+      slowReleaseProbe &&
+      chainId === 1 &&
+      (Array.isArray(data) ? data : [data]).some(
+        (rpc) =>
+          rpc.method === "eth_getBalance" &&
+          rpc.params?.[0]?.toLowerCase() ===
+            "0x000000000000000000000000000000000000dead"
+      )
+    ) {
+      slowReleaseRequests++;
+      await wait(5000);
+    }
+    if (
       response === null ||
       (Array.isArray(response) && response.includes(null))
     ) {
@@ -396,7 +433,7 @@ test("pinned eRPC read-through persistence, finality, isolation and safe errors"
     }
     const env = [
       "-e",
-      `RPC_CACHE_DATABASE_URL=postgresql://postgres:fixture@${pg}:5432/postgres`,
+      `RPC_CACHE_DATABASE_URL= postgresql://postgres:fixture@${pg}:5432/postgres `,
       "-e",
       "RPC_CACHE_MAX_RPS=1000",
     ];
@@ -427,6 +464,190 @@ test("pinned eRPC read-through persistence, finality, isolation and safe errors"
     await eventually(
       health,
       "eRPC did not start; inspect only this test container"
+    );
+    const releaseHealth = () =>
+      fetch(`${base}/release-health`, { signal: AbortSignal.timeout(6000) });
+    const releaseFailure = (reason) =>
+      eventually(async () => {
+        const response = await releaseHealth();
+        return (
+          response.status === 503 && (await response.text()).trim() === reason
+        );
+      }, `Release health did not report: ${reason}`);
+    const probedChains = (start) =>
+      new Set(
+        admissions
+          .slice(start)
+          .filter(({ method, key, chainId }) => {
+            const [, , params] = JSON.parse(key);
+            return (
+              method === "eth_getBalance" &&
+              params?.[0]?.toLowerCase() ===
+                "0x000000000000000000000000000000000000dead" &&
+              params?.[1] === releaseBlocks.get(chainId)
+            );
+          })
+          .map(({ chainId }) => chainId)
+      );
+    await eventually(
+      () =>
+        docker(
+          "exec",
+          pg,
+          "psql",
+          "-U",
+          "postgres",
+          "-Atc",
+          "SELECT to_regclass('rpc_cache')"
+        ) === "rpc_cache",
+      "Cache table did not initialize"
+    );
+    const cacheProbeSql = (sql) =>
+      docker(
+        "exec",
+        "-e",
+        "PGOPTIONS=-c default_transaction_read_only=off",
+        pg,
+        "psql",
+        "-U",
+        "postgres",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-Atc",
+        sql
+      );
+    const setReadOnly = (mode) =>
+      cacheProbeSql(
+        `ALTER DATABASE postgres SET default_transaction_read_only = ${mode}`
+      );
+    cacheProbeSql(`
+      INSERT INTO rpc_cache (partition_key, range_key, value)
+      VALUES ('pv-release-health', 'existing', decode('012345', 'hex'));
+    `);
+    const probeRows = () =>
+      JSON.parse(
+        cacheProbeSql(`
+        SELECT COALESCE(json_agg(json_build_array(range_key, encode(value, 'hex'), expires_at)
+          ORDER BY range_key), '[]') FROM rpc_cache WHERE partition_key = 'pv-release-health';
+      `)
+      );
+    const existingProbeRows = [["existing", "012345", null]];
+    blockReleaseProbe = false;
+    const dbProbeStart = admissions.length;
+    setReadOnly("on");
+    await releaseFailure("cache database check failed");
+    setReadOnly("off");
+    // The role retains table privileges, but a write can still be rejected.
+    cacheProbeSql(`
+      CREATE FUNCTION reject_release_probe() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'fixture cache write rejected'; END; $$;
+      CREATE TRIGGER reject_release_probe BEFORE INSERT ON rpc_cache
+      FOR EACH ROW WHEN (NEW.partition_key = 'pv-release-health')
+      EXECUTE FUNCTION reject_release_probe();
+    `);
+    await releaseFailure("cache database check failed");
+    cacheProbeSql(`
+      DROP TRIGGER reject_release_probe ON rpc_cache;
+      DROP FUNCTION reject_release_probe();
+      CREATE FUNCTION discard_release_probe() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        DELETE FROM rpc_cache WHERE partition_key = NEW.partition_key
+          AND range_key = NEW.range_key;
+        RETURN NULL;
+      END; $$;
+      CREATE TRIGGER discard_release_probe AFTER INSERT ON rpc_cache
+      FOR EACH ROW WHEN (NEW.partition_key = 'pv-release-health')
+      EXECUTE FUNCTION discard_release_probe();
+    `);
+    // The INSERT reports success but the committed row cannot be read back.
+    await releaseFailure("cache database check failed");
+    cacheProbeSql(`
+      DROP TRIGGER discard_release_probe ON rpc_cache;
+      DROP FUNCTION discard_release_probe();
+      CREATE FUNCTION reject_release_update() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'fixture cache update rejected'; END; $$;
+      CREATE TRIGGER reject_release_update BEFORE UPDATE ON rpc_cache
+      FOR EACH ROW WHEN (NEW.partition_key = 'pv-release-health')
+      EXECUTE FUNCTION reject_release_update();
+    `);
+    // The initial probe row can persist even when existing-row upserts fail.
+    await releaseFailure("cache database check failed");
+    cacheProbeSql(`
+      DROP TRIGGER reject_release_update ON rpc_cache;
+      DROP FUNCTION reject_release_update();
+      CREATE FUNCTION discard_release_update() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RETURN OLD; END; $$;
+      CREATE TRIGGER discard_release_update BEFORE UPDATE ON rpc_cache
+      FOR EACH ROW WHEN (NEW.partition_key = 'pv-release-health')
+      EXECUTE FUNCTION discard_release_update();
+    `);
+    // The update reports success but does not persist the new probe value.
+    await releaseFailure("cache database check failed");
+    cacheProbeSql(`
+      DROP TRIGGER discard_release_update ON rpc_cache;
+      DROP FUNCTION discard_release_update();
+    `);
+    assert.deepEqual(probeRows(), existingProbeRows);
+    assert.equal(
+      probedChains(dbProbeStart).size,
+      0,
+      "database failure must precede archive probes"
+    );
+    blockReleaseProbe = true;
+    const blockedProbeStart = admissions.length;
+    await releaseFailure("cache historical RPC check failed");
+    assert(
+      probedChains(blockedProbeStart).has(4663),
+      "unavailable archive was probed"
+    );
+    blockReleaseProbe = false;
+    slowReleaseProbe = true;
+    const lateDbProbeStart = admissions.length;
+    assert.equal((await releaseHealth()).status, 503);
+    await eventually(
+      () => slowReleaseRequests === 1,
+      "slow archive request did not start"
+    );
+    setReadOnly("on");
+    await releaseFailure("cache database check failed");
+    assert.deepEqual(probedChains(lateDbProbeStart), new Set(ids));
+    assert.deepEqual(probeRows(), existingProbeRows);
+    setReadOnly("off");
+    slowReleaseRequests = 0;
+    const healthyProbeStart = admissions.length;
+    await eventually(
+      async () => (await releaseHealth()).status === 204,
+      "Release health did not confirm the cache database and all nine routes"
+    );
+    slowReleaseProbe = false;
+    assert.equal(
+      slowReleaseRequests,
+      1,
+      "accept a slow valid archive response"
+    );
+    assert.deepEqual(
+      probedChains(healthyProbeStart),
+      new Set(ids),
+      "release probe must reach every configured chain"
+    );
+    assert.deepEqual(probeRows(), existingProbeRows);
+    blockReleaseProbe = true;
+    setReadOnly("on");
+    const latchedProbeStart = admissions.length;
+    assert.equal((await releaseHealth()).status, 204);
+    assert.equal(
+      probedChains(latchedProbeStart).size,
+      0,
+      "latched activation should not repeat archive checks"
+    );
+    setReadOnly("off");
+    blockReleaseProbe = false;
+    assert.deepEqual(probeRows(), existingProbeRows);
+    cacheProbeSql(
+      "DELETE FROM rpc_cache WHERE partition_key = 'pv-release-health' AND range_key = 'existing'"
+    );
+    console.log(
+      "Release health fixture: read-only/rejected/discarded inserts and updates fail specifically; storage becoming read-only during archive probes fails; all nine historical blocks pass, including a five-second response; probe-owned rows removed; later 204 latched."
     );
     let requestId = 0;
     const rpc = async (chainId, method, params) => {
@@ -859,6 +1080,64 @@ export default config;
       "Two-provider fixture: one raw request fails over primary→secondary; both throttled yield 6 attempts/provider; EVM revert is not retried."
     );
     docker("stop", multi);
+    // Even the minimum supported budget must permit activation over multiple
+    // windows, while background pollers also share the cap.
+    const releaseLimited = `${prefix}-release-limited`;
+    docker(
+      "run",
+      "--pull=never",
+      "-d",
+      "--name",
+      releaseLimited,
+      "--network",
+      prefix,
+      "--add-host",
+      "host.docker.internal:host-gateway",
+      "-p",
+      "127.0.0.1::4000",
+      ...env.map((value) =>
+        value === "RPC_CACHE_MAX_RPS=1000" ? "RPC_CACHE_MAX_RPS=1" : value
+      ),
+      image
+    );
+    created.push(releaseLimited);
+    base = `http://127.0.0.1:${docker("port", releaseLimited, "4000/tcp").split(":").at(-1)}`;
+    const limitedProbeStart = admissions.length;
+    let limitedProbeStatus = "";
+    try {
+      await eventually(
+        async () => {
+          const response = await releaseHealth();
+          limitedProbeStatus =
+            `${response.status} ${(await response.text()).trim()}`.trim();
+          return response.status === 204;
+        },
+        "release health did not activate under a one-request-per-second budget",
+        1425
+      );
+    } catch (error) {
+      throw new Error(
+        JSON.stringify({
+          lastStatus: limitedProbeStatus,
+          probedChains: [...probedChains(limitedProbeStart)],
+          initializedChains: [
+            ...new Set(
+              admissions
+                .slice(limitedProbeStart)
+                .filter(({ method }) => method === "eth_chainId")
+                .map(({ chainId }) => chainId)
+            ),
+          ],
+        }),
+        { cause: error }
+      );
+    }
+    assert.deepEqual(probedChains(limitedProbeStart), new Set(ids));
+    assert.deepEqual(probeRows(), []);
+    console.log(
+      "Release health fixture: all nine archive routes pass with shared budget of one request per second."
+    );
+    docker("stop", releaseLimited);
     const limited = `${prefix}-limited`;
     const budget = 20;
     docker(

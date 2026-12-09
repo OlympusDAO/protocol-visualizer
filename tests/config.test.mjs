@@ -280,6 +280,16 @@ test("CI exposes complete image coverage using existing build, scan and integrat
     scan.if,
     "${{ !cancelled() && steps.build.outcome == 'success' }}"
   );
+  const advisory = steps.find(
+    (step) => step.name === "Report unfixed vulnerabilities"
+  );
+  assert.equal(
+    advisory.run.trim(),
+    "pnpm run scan:docker -- ${{ matrix.image }} --unfixed"
+  );
+  assert.equal(advisory.if, scan.if);
+  assert.equal(advisory["continue-on-error"], undefined);
+  assert.deepEqual(workflow.on.schedule, [{ cron: "0 0 * * *" }]);
   const dockerfileScan = steps.find((step) => step.name === "Check Dockerfile");
   assert.equal(
     dockerfileScan.run.trim(),

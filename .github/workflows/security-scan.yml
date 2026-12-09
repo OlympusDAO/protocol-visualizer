@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   workflow_call:
   schedule:
-    - cron: "0 0 * * 1"
+    - cron: "0 0 * * *"
 
 concurrency:
   group: image-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
@@ -62,6 +62,9 @@ jobs:
       - name: Scan application image
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: pnpm run scan:docker -- ${{ matrix.image }}
+      - name: Report unfixed vulnerabilities
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: pnpm run scan:docker -- ${{ matrix.image }} --unfixed
       - name: Check Dockerfile
         if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' }}
         run: trivy config --severity MEDIUM,HIGH,CRITICAL --exit-code 1 --file-patterns 'dockerfile:Dockerfile-*' Dockerfile-${{ matrix.image }}

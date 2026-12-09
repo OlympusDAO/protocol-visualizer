@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import vm from "node:vm";
 import {
   createRailwayContext,
   database,
@@ -113,6 +114,8 @@ function fixture(t) {
       console.log("mock secret finding [REDACTED]");
       process.exit(1);
     }
+    if (process.env.PV_TEST_SCAN_OUTPUT)
+      console.log(process.env.PV_TEST_SCAN_OUTPUT);
     process.exit(Number(process.env.PV_TEST_SCAN_EXIT || 0));
   }
   for (const name of ["docker", "podman", "trivy", "pnpm", "git", "railway"])
@@ -331,6 +334,231 @@ test("owned scans use local tags and leave unfixed filtering to Trivy config", (
     externalScan[externalScan.indexOf("--image-config-scanners") + 1],
     "secret"
   );
+});
+
+test("unfixed owned image report shows advisory findings in CI without weakening the blocking scan", (t) => {
+  const f = fixture(t);
+  const summary = path.join(f.directory, "summary.md");
+  const nativeReport = "CVE-2000-0001 | HIGH | fixture-package | <no fix>\n";
+  const result = f.run("scripts/scan-container.mjs", ["hasura", "--unfixed"], {
+    GITHUB_STEP_SUMMARY: summary,
+    PV_TEST_SCAN_OUTPUT: nativeReport,
+    PV_TEST_SCAN_EXIT: "2",
+    PV_TEST_SECRET: "1",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /CVE-2000-0001/);
+  assert.match(
+    result.stdout,
+    /::warning title=Unfixed image vulnerabilities::hasura:%0ACVE-2000-0001/
+  );
+  const [inspect, scan] = f.calls();
+  assert.equal(inspect[3], "protocol-visualizer/hasura:local");
+  assert.equal(scan.at(-1), "protocol-visualizer/hasura:local");
+  assert.equal(scan[scan.indexOf("--image-src") + 1], "podman");
+  assert.equal(scan[scan.indexOf("--scanners") + 1], "vuln");
+  assert.equal(scan[scan.indexOf("--format") + 1], "template");
+  assert.match(scan[scan.indexOf("--template") + 1], /\.VulnerabilityID/);
+  assert(scan.includes("--ignore-unfixed=false"));
+  assert.equal(scan[scan.indexOf("--ignore-status") + 1], "fixed");
+  assert.equal(scan[scan.indexOf("--exit-code") + 1], "2");
+  assert(!scan.includes("--image-config-scanners"));
+  assert.match(
+    readFileSync(summary, "utf8"),
+    /Unfixed vulnerabilities \(advisory\)[\s\S]*CVE-2000-0001 \| HIGH \| fixture-package \| &lt;no fix&gt;/
+  );
+
+  const clean = fixture(t);
+  const cleanSummary = path.join(clean.directory, "summary.md");
+  const cleanResult = clean.run(
+    "scripts/scan-container.mjs",
+    ["hasura", "--unfixed"],
+    {
+      GITHUB_STEP_SUMMARY: cleanSummary,
+      PV_TEST_SCAN_OUTPUT: "Total: 0",
+    }
+  );
+  assert.equal(cleanResult.status, 0, cleanResult.stderr);
+  assert.doesNotMatch(cleanResult.stdout, /::warning/);
+  assert.match(
+    readFileSync(cleanSummary, "utf8"),
+    /No unfixed vulnerabilities/
+  );
+
+  const failed = fixture(t);
+  const failureSummary = path.join(failed.directory, "summary.md");
+  const failure = failed.run(
+    "scripts/scan-container.mjs",
+    ["hasura", "--unfixed"],
+    {
+      GITHUB_STEP_SUMMARY: failureSummary,
+      PV_TEST_SCAN_EXIT: "42",
+    }
+  );
+  assert.equal(failure.status, 42);
+  assert(
+    !existsSync(failureSummary),
+    "failed scans must not report advisory success"
+  );
+});
+
+test("advisory PR comment reports current unfixed findings without executing PR code", async () => {
+  const workflow = parse(
+    readFileSync(".github/workflows/unfixed-image-advisories.yml", "utf8")
+  );
+  const job = workflow.jobs.comment;
+  assert.equal(job["continue-on-error"], true);
+  assert.deepEqual(job.permissions, {
+    actions: "read",
+    checks: "read",
+    "pull-requests": "write",
+  });
+  assert.equal(job.steps.length, 1);
+  const script = job.steps[0].with.script;
+  const repository = "fixture/protocol-visualizer";
+  const sha = "fixture-head";
+  const run = {
+    event: "pull_request",
+    head_repository: { full_name: repository },
+    head_sha: sha,
+    head_branch: "fixture-branch",
+    status: "completed",
+    conclusion: "success",
+    id: 44,
+    html_url: "https://github.com/fixture/protocol-visualizer/actions/runs/44",
+  };
+  const pr = {
+    number: 12,
+    state: "open",
+    head: { sha, ref: "fixture-branch", repo: { full_name: repository } },
+    base: { repo: { full_name: repository } },
+  };
+  const names = [
+    "RPC cache",
+    "Indexer",
+    "Indexer monitor",
+    "Frontend",
+    "Hasura",
+    "Snapshot gateway",
+    "Snapshot publisher",
+    "Snapshot monitor",
+  ];
+  const jobs = names.map((name, id) => ({
+    id,
+    name: `${name} image`,
+    steps: [{ name: "Report unfixed vulnerabilities", conclusion: "success" }],
+  }));
+  const marker = "<!-- unfixed-image-advisories -->";
+  async function comment({
+    findings = true,
+    previous = false,
+    stale = false,
+    fork = false,
+    incomplete = false,
+    pendingOnce = false,
+  } = {}) {
+    const writes = [];
+    let runReads = 0;
+    const github = {
+      rest: {
+        pulls: {
+          get: async () => ({
+            data: stale ? { ...pr, head: { ...pr.head, sha: "newer" } } : pr,
+          }),
+        },
+        actions: {
+          listWorkflowRuns: async (args) => {
+            assert.equal(args.workflow_id, "security-scan.yml");
+            assert.equal(args.head_sha, sha);
+            assert.equal(args.event, "pull_request");
+            const current =
+              pendingOnce && runReads++ === 0
+                ? { ...run, status: "in_progress" }
+                : run;
+            return { data: { workflow_runs: [current] } };
+          },
+          listJobsForWorkflowRun: "jobs",
+        },
+        checks: { listAnnotations: "annotations" },
+        issues: {
+          listComments: "comments",
+          createComment: async (args) => writes.push(["create", args]),
+          updateComment: async (args) => writes.push(["update", args]),
+        },
+      },
+      paginate: async (method, args) => {
+        switch (method) {
+          case "jobs":
+            assert.equal(args.run_id, 44);
+            return incomplete ? jobs.slice(0, -1) : jobs;
+          case "annotations":
+            return findings && args.check_run_id === 1
+              ? [
+                  {
+                    annotation_level: "warning",
+                    title: "Unfixed image vulnerabilities",
+                    message: "CVE-2000-0001 | HIGH | fixture-package | <1>",
+                  },
+                ]
+              : [
+                  {
+                    annotation_level: "warning",
+                    title: "Unrelated warning",
+                    message: "do not report",
+                  },
+                ];
+          case "comments":
+            return previous
+              ? [
+                  {
+                    id: 99,
+                    user: { login: "github-actions[bot]" },
+                    body: marker,
+                  },
+                ]
+              : [];
+          default:
+            assert.fail(`unexpected API ${method}`);
+        }
+      },
+    };
+    await vm.runInNewContext(`(async () => {${script}\n})()`, {
+      github,
+      setTimeout: (resolve) => resolve(),
+      context: {
+        repo: { owner: "fixture", repo: "protocol-visualizer" },
+        eventName: "pull_request",
+        payload: {
+          pull_request: fork
+            ? { ...pr, head: { ...pr.head, repo: { full_name: "fork/repo" } } }
+            : pr,
+        },
+      },
+    });
+    return writes;
+  }
+  const [[operation, created]] = await comment();
+  assert.equal(operation, "create");
+  assert.equal(created.issue_number, 12);
+  assert.match(created.body, /fixture-head/);
+  assert.match(created.body, /CVE-2000-0001.*&lt;1&gt;/);
+  assert.doesNotMatch(created.body, /do not report/);
+  assert.equal((await comment({ pendingOnce: true }))[0][0], "create");
+  assert.deepEqual(await comment({ findings: false }), []);
+  assert.deepEqual(await comment({ stale: true }), []);
+  assert.deepEqual(await comment({ fork: true }), []);
+  const [[update, updated]] = await comment({
+    findings: false,
+    previous: true,
+    incomplete: true,
+  });
+  assert.equal(update, "update");
+  assert.equal(updated.comment_id, 99);
+  assert.match(
+    updated.body,
+    /No unfixed findings in the completed advisory scans/
+  );
+  assert.match(updated.body, /did not complete for: Snapshot monitor/);
 });
 
 test("provider native reporting is remote/advisory, but execution errors fail", (t) => {

@@ -25,19 +25,15 @@ function run(command, parameters, env = process.env) {
     env,
   });
   if (unfixed) process.stdout.write(result.stdout ?? "");
-  // Trivy's dedicated findings exit code is not a scanner execution error.
-  const advisoryFindings = unfixed && result.status === 2;
-  if (
-    result.error ||
-    result.signal ||
-    (result.status !== 0 && !advisoryFindings)
-  ) {
+  // Treat every native nonzero exit as an error for advisory scans too.
+  if (result.error || result.signal || result.status !== 0) {
     process.exitCode = result.status || 1;
     throw new Error(
       `Command failed: ${command} (${result.error?.code ?? result.signal ?? result.status})`
     );
   }
   if (unfixed && process.env.GITHUB_STEP_SUMMARY) {
+    const advisoryFindings = result.stdout.trim().length > 0;
     const message = advisoryFindings
       ? "Trivy reported unfixed vulnerabilities. These do not block release."
       : "No unfixed vulnerabilities at the configured severities.";
@@ -110,7 +106,7 @@ try {
       "--ignorefile",
       path.join(root, ".trivyignore"),
       "--exit-code",
-      unfixed ? "2" : "1",
+      unfixed ? "0" : "1",
       image,
     ],
     engine === "docker" && process.env.DOCKER_CONTEXT

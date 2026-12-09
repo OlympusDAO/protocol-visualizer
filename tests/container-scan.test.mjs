@@ -346,7 +346,6 @@ test("unfixed owned image report shows advisory findings in CI without weakening
     GITHUB_EVENT_NAME: "pull_request",
     RUNNER_TEMP: f.directory,
     PV_TEST_SCAN_OUTPUT: nativeReport,
-    PV_TEST_SCAN_EXIT: "2",
     PV_TEST_SECRET: "1",
   });
   assert.equal(result.status, 0, result.stderr);
@@ -364,7 +363,7 @@ test("unfixed owned image report shows advisory findings in CI without weakening
   assert.match(scan[scan.indexOf("--template") + 1], /\.VulnerabilityID/);
   assert(scan.includes("--ignore-unfixed=false"));
   assert.equal(scan[scan.indexOf("--ignore-status") + 1], "fixed");
-  assert.equal(scan[scan.indexOf("--exit-code") + 1], "2");
+  assert.equal(scan[scan.indexOf("--exit-code") + 1], "0");
   assert(!scan.includes("--image-config-scanners"));
   assert.match(
     readFileSync(summary, "utf8"),
@@ -390,7 +389,6 @@ test("unfixed owned image report shows advisory findings in CI without weakening
       GITHUB_EVENT_NAME: "pull_request",
       RUNNER_TEMP: long.directory,
       PV_TEST_SCAN_OUTPUT: nativeReport.repeat(100),
-      PV_TEST_SCAN_EXIT: "2",
     }
   );
   assert.equal(longResult.status, 0, longResult.stderr);
@@ -411,7 +409,6 @@ test("unfixed owned image report shows advisory findings in CI without weakening
       GITHUB_STEP_SUMMARY: cleanSummary,
       GITHUB_EVENT_NAME: "pull_request",
       RUNNER_TEMP: clean.directory,
-      PV_TEST_SCAN_OUTPUT: "Total: 0",
     }
   );
   assert.equal(cleanResult.status, 0, cleanResult.stderr);
@@ -425,24 +422,34 @@ test("unfixed owned image report shows advisory findings in CI without weakening
     /^### hasura\n\nNo unfixed vulnerabilities/
   );
 
-  const failed = fixture(t);
-  const failureSummary = path.join(failed.directory, "summary.md");
-  const failure = failed.run(
-    "scripts/scan-container.mjs",
-    ["hasura", "--unfixed"],
-    {
-      GITHUB_STEP_SUMMARY: failureSummary,
-      GITHUB_EVENT_NAME: "pull_request",
-      RUNNER_TEMP: failed.directory,
-      PV_TEST_SCAN_EXIT: "42",
-    }
-  );
-  assert.equal(failure.status, 42);
-  assert(
-    !existsSync(failureSummary),
-    "failed scans must not report advisory success"
-  );
-  assert(!existsSync(path.join(failed.directory, "unfixed-hasura.md")));
+  // A Go runtime crash can also return 2, even after partial output.
+  for (const [status, output] of [
+    [1, ""],
+    [2, ""],
+    [2, nativeReport],
+    [42, ""],
+  ]) {
+    const failed = fixture(t);
+    const failureSummary = path.join(failed.directory, "summary.md");
+    const failure = failed.run(
+      "scripts/scan-container.mjs",
+      ["hasura", "--unfixed"],
+      {
+        GITHUB_STEP_SUMMARY: failureSummary,
+        GITHUB_EVENT_NAME: "pull_request",
+        RUNNER_TEMP: failed.directory,
+        PV_TEST_SCAN_EXIT: String(status),
+        PV_TEST_SCAN_OUTPUT: output,
+      }
+    );
+    assert.equal(failure.status, status);
+    assert.doesNotMatch(failure.stdout, /::warning/);
+    assert(
+      !existsSync(failureSummary),
+      "failed scans must not report advisory success"
+    );
+    assert(!existsSync(path.join(failed.directory, "unfixed-hasura.md")));
+  }
 
   const unavailable = fixture(t);
   const unavailableSummary = path.join(unavailable.directory, "summary.md");
@@ -454,7 +461,6 @@ test("unfixed owned image report shows advisory findings in CI without weakening
       GITHUB_EVENT_NAME: "pull_request",
       RUNNER_TEMP: path.join(unavailable.directory, "missing-directory"),
       PV_TEST_SCAN_OUTPUT: nativeReport,
-      PV_TEST_SCAN_EXIT: "2",
     }
   );
   assert.equal(unavailableResult.status, 0, unavailableResult.stderr);
@@ -474,7 +480,6 @@ test("unfixed owned image report shows advisory findings in CI without weakening
       GITHUB_EVENT_NAME: "schedule",
       RUNNER_TEMP: scheduled.directory,
       PV_TEST_SCAN_OUTPUT: nativeReport,
-      PV_TEST_SCAN_EXIT: "2",
     }
   );
   assert.equal(scheduledResult.status, 0, scheduledResult.stderr);

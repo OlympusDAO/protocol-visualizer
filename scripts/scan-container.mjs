@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ownedImages, runContainer } from "./container.mjs";
@@ -49,6 +49,22 @@ function run(command, parameters, env = process.env) {
       process.env.GITHUB_STEP_SUMMARY,
       `## ${service}: Unfixed vulnerabilities (advisory)\n\n${message}\n\n<pre>${report}</pre>\n`
     );
+    if (
+      process.env.GITHUB_EVENT_NAME === "pull_request" &&
+      process.env.RUNNER_TEMP
+    ) {
+      const excerpt = advisoryFindings
+        ? `\n\n<pre>${report.slice(0, 4000)}</pre>${report.length > 4000 ? "\nReport truncated; see job summary." : ""}`
+        : "";
+      try {
+        writeFileSync(
+          path.join(process.env.RUNNER_TEMP, `unfixed-${service}.md`),
+          `### ${service}\n\n${message}${excerpt}\n`
+        );
+      } catch {
+        console.warn("Unfixed advisory report unavailable; see job summary.");
+      }
+    }
     if (advisoryFindings) {
       const warning =
         `${service}:\n${result.stdout.slice(0, 16000)}${result.stdout.length > 16000 ? "\nReport truncated; see job summary." : ""}`

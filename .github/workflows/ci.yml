@@ -56,7 +56,7 @@ jobs:
   # Image checks share this workflow; the standalone dependency audit is checked below.
   security-audit:
     name: Release images and integration
-    # PRs run the standalone image workflow; this call gates release commits.
+    # PRs call the same image workflow from the advisory wrapper; this call gates release commits.
     if: github.event_name != 'pull_request'
     uses: ./.github/workflows/security-scan.yml
 

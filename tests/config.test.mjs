@@ -289,6 +289,38 @@ test("CI exposes complete image coverage using existing build, scan and integrat
   );
   assert.equal(advisory.if, scan.if);
   assert.equal(advisory["continue-on-error"], undefined);
+  assert.equal(advisory.id, "advisory");
+  const upload = steps.find((step) => step.name === "Upload advisory report");
+  assert.match(upload.uses, /^actions\/upload-artifact@[a-f0-9]{40}$/);
+  assert.equal(
+    upload.if,
+    "${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}"
+  );
+  assert.equal(upload.with.name, "unfixed-image-${{ matrix.image }}");
+  assert.equal(
+    upload.with.path,
+    "${{ runner.temp }}/unfixed-${{ matrix.image }}.md"
+  );
+  assert.equal(upload.with["if-no-files-found"], "error");
+  assert.equal(upload.with.overwrite, true);
+  assert.equal(upload["continue-on-error"], true);
+  assert.equal(
+    imageJob.outputs["expected-reports"],
+    "${{ strategy.job-total }}"
+  );
+  assert.equal(
+    workflow.on.workflow_call.outputs["expected-reports"].value,
+    "${{ jobs.images.outputs.expected-reports }}"
+  );
+  const incomplete = steps.find(
+    (step) => step.name === "Record incomplete advisory scan"
+  );
+  assert.equal(
+    incomplete.if,
+    "${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.advisory.outcome != 'success' }}"
+  );
+  assert(!workflow.on.pull_request);
+  assert.deepEqual(workflow.permissions, { contents: "read" });
   assert.deepEqual(workflow.on.schedule, [{ cron: "0 0 * * *" }]);
   const dockerfileScan = steps.find((step) => step.name === "Check Dockerfile");
   assert.equal(

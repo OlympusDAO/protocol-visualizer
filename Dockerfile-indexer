@@ -1,11 +1,16 @@
-# Dependency stage
+# Shared Debian base: targeted updates are inherited by the shipped runtime.
 # Pinned image: node:24.23.0-trixie-slim (Node v24.23.0, Debian/glibc)
-FROM node:24.23.0-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS deps
+FROM node:24.23.0-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS base
 
 # Reap Envio workers orphaned when their supervisor exits.
 RUN apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade \
+        libc-bin libc6 libssl3t64 libzstd1 openssl-provider-legacy \
     && apt-get install -y --no-install-recommends tini=0.19.0-3+b8 \
     && rm -rf /var/lib/apt/lists/*
+
+# Dependency stage
+FROM base AS deps
 
 # Install pnpm
 RUN corepack enable && corepack prepare pnpm@11.28.13 --activate
@@ -26,16 +31,23 @@ COPY packages/contract-abis/abis/ ./packages/contract-abis/abis/
 COPY packages/protocol-config/ ./packages/protocol-config/
 COPY packages/snapshot-artifacts/src/observation-constants.ts ./packages/snapshot-artifacts/src/observation-constants.ts
 
-# Railway SSH requires sh even when the requested command is Node.
-FROM gcr.io/distroless/static-debian13:debug-nonroot@sha256:12c2026b21e05857a4c730b4dbf812becf02b396cb7916166c8305f45f140ab0 AS shell
-
 # Runtime stage
-# Pinned image index: gcr.io/distroless/nodejs24-debian13 (Node 24.23.0)
-FROM gcr.io/distroless/nodejs24-debian13@sha256:302890bc76ea169db085dfc12110a0a054492d74a8bdf27a62519fbaa1274413 AS runtime
+FROM base AS runtime
 
-COPY --from=shell --chmod=0755 /busybox/busybox /usr/bin/sh
-COPY --from=deps /usr/bin/tini-static /usr/bin/tini
-COPY --from=deps /usr/share/doc/tini/copyright /usr/share/doc/tini/copyright
+# Retain the existing runtime UID and native shell for Railway SSH.
+RUN groupadd --gid 65532 nonroot \
+    && useradd --uid 65532 --gid 65532 --create-home --shell /bin/sh nonroot \
+    && rm -rf \
+        /usr/local/lib/node_modules/npm \
+        /usr/local/lib/node_modules/corepack \
+        /usr/local/bin/npm \
+        /usr/local/bin/npx \
+        /usr/local/bin/corepack \
+        /usr/local/bin/pnpm \
+        /usr/local/bin/pnpx \
+        /usr/local/bin/yarn \
+        /usr/local/bin/yarnpkg \
+        /opt/yarn-*
 
 # Set working directory
 WORKDIR /app
@@ -58,5 +70,5 @@ EXPOSE 9898
 # Start the application
 WORKDIR /app/apps/indexer
 USER nonroot
-ENTRYPOINT ["/usr/bin/tini", "--", "/nodejs/bin/node"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/node"]
 CMD ["scripts/start-envio.mjs"]

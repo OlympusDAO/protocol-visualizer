@@ -35,14 +35,14 @@ fixed diagnostic, never its value. Validate optional values when supplied.
 
 ## Image security policy
 
-- Gate every owned image with native Trivy. The root `trivy.yaml` excludes unfixed vulnerabilities by default. Keep owned scan commands free of CLI overrides for this setting. Fixable vulnerabilities and secret findings at MEDIUM, HIGH and CRITICAL fail the gate, as do scan execution errors.
+- Gate every owned image with native Trivy. The root `trivy.yaml` excludes unfixed vulnerabilities by default. Keep blocking owned scan commands free of CLI overrides for this setting. Fixable vulnerabilities and secret findings at MEDIUM, HIGH and CRITICAL fail the gate, as do scan execution errors. Report unfixed vulnerabilities separately in CI summaries and same-repository PR comments without blocking on findings.
 - Fix vulnerable packages, base images or configuration where practical. Any CVE exception requires explicit user approval and a comment documenting the affected package, installed version and rationale. Use a native `.trivyignore` entry in the form `ID exp:YYYY-MM-DD`. Remove the entry when fixed. Trivy enforces the expiration.
 - Keep provider advisories separate. Include unfixed vulnerabilities in vulnerability-only reports, return zero for findings and fail on scan execution errors. Report local fixture exclusions, unrun scans and historical results distinctly from current passes.
 
 ## Maintenance conventions
 
 - Configure Dependabot daily with `open-pull-requests-limit: 0`: security updates only, no routine version-update PRs.
-- Schedule weekly image security scans for Monday at 00:00 UTC.
+- Schedule daily dependency audits and image security scans at 00:00 UTC.
 - Write documentation as the current repository contract; avoid temporary phrases such as “this branch”.
 - Keep Markdown table cells unpadded to avoid alignment-only churn.
 - Use the existing Biome package.json sorting action for manifest keys.

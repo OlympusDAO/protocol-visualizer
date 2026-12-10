@@ -280,6 +280,48 @@ test("CI exposes complete image coverage using existing build, scan and integrat
     scan.if,
     "${{ !cancelled() && steps.build.outcome == 'success' }}"
   );
+  const advisory = steps.find(
+    (step) => step.name === "Report unfixed vulnerabilities"
+  );
+  assert.equal(
+    advisory.run.trim(),
+    "pnpm run scan:docker -- ${{ matrix.image }} --unfixed"
+  );
+  assert.equal(advisory.if, scan.if);
+  assert.equal(advisory["continue-on-error"], undefined);
+  assert.equal(advisory.id, "advisory");
+  const upload = steps.find((step) => step.name === "Upload advisory report");
+  assert.match(upload.uses, /^actions\/upload-artifact@[a-f0-9]{40}$/);
+  assert.equal(
+    upload.if,
+    "${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}"
+  );
+  assert.equal(upload.with.name, "unfixed-image-${{ matrix.image }}");
+  assert.equal(
+    upload.with.path,
+    "${{ runner.temp }}/unfixed-${{ matrix.image }}.md"
+  );
+  assert.equal(upload.with["if-no-files-found"], "error");
+  assert.equal(upload.with.overwrite, true);
+  assert.equal(upload["continue-on-error"], true);
+  assert.equal(
+    imageJob.outputs["expected-reports"],
+    "${{ strategy.job-total }}"
+  );
+  assert.equal(
+    workflow.on.workflow_call.outputs["expected-reports"].value,
+    "${{ jobs.images.outputs.expected-reports }}"
+  );
+  const incomplete = steps.find(
+    (step) => step.name === "Record incomplete advisory scan"
+  );
+  assert.equal(
+    incomplete.if,
+    "${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.advisory.outcome != 'success' }}"
+  );
+  assert(!workflow.on.pull_request);
+  assert.deepEqual(workflow.permissions, { contents: "read" });
+  assert.deepEqual(workflow.on.schedule, [{ cron: "0 0 * * *" }]);
   const dockerfileScan = steps.find((step) => step.name === "Check Dockerfile");
   assert.equal(
     dockerfileScan.run.trim(),
@@ -364,7 +406,7 @@ test("Dependency audit skips fork PRs and uses the pinned action for same-reposi
   assert(ciWorkflow.includes("branches: [master]"));
   assert(!ciWorkflow.includes("uses: ./.github/workflows/audit.yml"));
   assert(auditWorkflow.includes("branches: [master]"));
-  assert(auditWorkflow.includes('cron: "0 0 * * 1"'));
+  assert.deepEqual(parse(auditWorkflow).on.schedule, [{ cron: "0 0 * * *" }]);
 });
 
 test("Compose includes the Railway-like snapshot services", () => {
@@ -628,7 +670,31 @@ test("Dockerfiles remove package managers from runtime images", () => {
   }
 
   const indexer = dockerfileContent("Dockerfile-indexer");
-  assert(indexer.includes("gcr.io/distroless/nodejs24-debian13@sha256:"));
+  assert.match(
+    indexer,
+    /^FROM node:\d+\.\d+\.\d+-trixie-slim@sha256:[0-9a-f]{64} AS base$/m
+  );
+  assert.match(indexer, /^FROM base AS runtime$/m);
+  assert.match(
+    indexer,
+    /--only-upgrade\s+\\\s+libc-bin libc6 libssl3t64 libzstd1 openssl-provider-legacy/
+  );
+  for (const tool of [
+    "npm",
+    "npx",
+    "corepack",
+    "pnpm",
+    "pnpx",
+    "yarn",
+    "yarnpkg",
+  ]) {
+    assert(
+      indexer.includes(`/usr/local/bin/${tool}`),
+      `Dockerfile-indexer must remove ${tool}`
+    );
+  }
+  assert.match(indexer, /^USER nonroot$/m);
+  assert.match(indexer, /useradd --uid 65532 --gid 65532/);
   assert(
     !indexer.includes('CMD ["pnpm"'),
     "Dockerfile-indexer should not use pnpm as runtime command"

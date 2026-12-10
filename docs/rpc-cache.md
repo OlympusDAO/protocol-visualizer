@@ -360,7 +360,7 @@ containers, and a counted HTTP fixture upstream. It checks chain/parameter/block
 isolation, permanent rows, legitimate empties, mixed log ranges, unfinalized and
 unknown-finality bypass, RPC/transport errors, restart persistence, new queries,
 and native indexer failure against incompatible storage. The test resets the
-disposable Envio schema from its database host, then restarts the distroless
+disposable Envio schema from its database host, then restarts the non-root Debian slim
 indexer against a fixture Hasura endpoint. Canaries check schema isolation,
 and every original eRPC key and value remains available after recovery.
 It removes only containers/networks created by that test and creates no project

@@ -1,12 +1,14 @@
 name: Image security and integration
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened]
   workflow_dispatch:
   workflow_call:
+    outputs:
+      expected-reports:
+        description: Number of image jobs in the shared matrix
+        value: ${{ jobs.images.outputs.expected-reports }}
   schedule:
-    - cron: "0 0 * * 1"
+    - cron: "0 0 * * *"
 
 concurrency:
   group: image-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
@@ -20,6 +22,8 @@ jobs:
     name: ${{ matrix.name }} image
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      expected-reports: ${{ strategy.job-total }}
     strategy:
       fail-fast: false
       matrix:
@@ -62,6 +66,23 @@ jobs:
       - name: Scan application image
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: pnpm run scan:docker -- ${{ matrix.image }}
+      - name: Report unfixed vulnerabilities
+        id: advisory
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: pnpm run scan:docker -- ${{ matrix.image }} --unfixed
+      - name: Record incomplete advisory scan
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.advisory.outcome != 'success' }}
+        run: printf '### %s\n\nAdvisory scan did not complete.\n' '${{ matrix.name }}' > "$RUNNER_TEMP/unfixed-${{ matrix.image }}.md"
+      - name: Upload advisory report
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unfixed-image-${{ matrix.image }}
+          path: ${{ runner.temp }}/unfixed-${{ matrix.image }}.md
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
       - name: Check Dockerfile
         if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' }}
         run: trivy config --severity MEDIUM,HIGH,CRITICAL --exit-code 1 --file-patterns 'dockerfile:Dockerfile-*' Dockerfile-${{ matrix.image }}

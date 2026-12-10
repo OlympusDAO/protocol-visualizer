@@ -11,9 +11,11 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import vm from "node:vm";
 import {
   createRailwayContext,
   database,
@@ -113,6 +115,8 @@ function fixture(t) {
       console.log("mock secret finding [REDACTED]");
       process.exit(1);
     }
+    if (process.env.PV_TEST_SCAN_OUTPUT)
+      console.log(process.env.PV_TEST_SCAN_OUTPUT);
     process.exit(Number(process.env.PV_TEST_SCAN_EXIT || 0));
   }
   for (const name of ["docker", "podman", "trivy", "pnpm", "git", "railway"])
@@ -331,6 +335,315 @@ test("owned scans use local tags and leave unfixed filtering to Trivy config", (
     externalScan[externalScan.indexOf("--image-config-scanners") + 1],
     "secret"
   );
+});
+
+test("unfixed owned image report shows advisory findings in CI without weakening the blocking scan", (t) => {
+  const f = fixture(t);
+  const summary = path.join(f.directory, "summary.md");
+  const nativeReport = "CVE-2000-0001 | HIGH | fixture-package | <no fix>\n";
+  const result = f.run("scripts/scan-container.mjs", ["hasura", "--unfixed"], {
+    GITHUB_STEP_SUMMARY: summary,
+    GITHUB_EVENT_NAME: "pull_request",
+    RUNNER_TEMP: f.directory,
+    PV_TEST_SCAN_OUTPUT: nativeReport,
+    PV_TEST_SECRET: "1",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /CVE-2000-0001/);
+  assert.match(
+    result.stdout,
+    /::warning title=Unfixed image vulnerabilities::hasura:%0ACVE-2000-0001/
+  );
+  const [inspect, scan] = f.calls();
+  assert.equal(inspect[3], "protocol-visualizer/hasura:local");
+  assert.equal(scan.at(-1), "protocol-visualizer/hasura:local");
+  assert.equal(scan[scan.indexOf("--image-src") + 1], "podman");
+  assert.equal(scan[scan.indexOf("--scanners") + 1], "vuln");
+  assert.equal(scan[scan.indexOf("--format") + 1], "template");
+  assert.match(scan[scan.indexOf("--template") + 1], /\.VulnerabilityID/);
+  assert(scan.includes("--ignore-unfixed=false"));
+  assert.equal(scan[scan.indexOf("--ignore-status") + 1], "fixed");
+  assert.equal(scan[scan.indexOf("--exit-code") + 1], "0");
+  assert(!scan.includes("--image-config-scanners"));
+  assert.match(
+    readFileSync(summary, "utf8"),
+    /Unfixed vulnerabilities \(advisory\)[\s\S]*CVE-2000-0001 \| HIGH \| fixture-package \| &lt;no fix&gt;/
+  );
+  const report = readFileSync(
+    path.join(f.directory, "unfixed-hasura.md"),
+    "utf8"
+  );
+  assert.match(report, /^### hasura\n\nTrivy reported unfixed vulnerabilities/);
+  assert.match(
+    report,
+    /CVE-2000-0001 \| HIGH \| fixture-package \| &lt;no fix&gt;/
+  );
+
+  const long = fixture(t);
+  const longSummary = path.join(long.directory, "summary.md");
+  const longResult = long.run(
+    "scripts/scan-container.mjs",
+    ["hasura", "--unfixed"],
+    {
+      GITHUB_STEP_SUMMARY: longSummary,
+      GITHUB_EVENT_NAME: "pull_request",
+      RUNNER_TEMP: long.directory,
+      PV_TEST_SCAN_OUTPUT: nativeReport.repeat(100),
+    }
+  );
+  assert.equal(longResult.status, 0, longResult.stderr);
+  const excerpt = readFileSync(
+    path.join(long.directory, "unfixed-hasura.md"),
+    "utf8"
+  );
+  assert.match(excerpt, /Report truncated; see job summary/);
+  assert(excerpt.length < 4300);
+  assert(readFileSync(longSummary, "utf8").length > excerpt.length);
+
+  const clean = fixture(t);
+  const cleanSummary = path.join(clean.directory, "summary.md");
+  const cleanResult = clean.run(
+    "scripts/scan-container.mjs",
+    ["hasura", "--unfixed"],
+    {
+      GITHUB_STEP_SUMMARY: cleanSummary,
+      GITHUB_EVENT_NAME: "pull_request",
+      RUNNER_TEMP: clean.directory,
+    }
+  );
+  assert.equal(cleanResult.status, 0, cleanResult.stderr);
+  assert.doesNotMatch(cleanResult.stdout, /::warning/);
+  assert.match(
+    readFileSync(cleanSummary, "utf8"),
+    /No unfixed vulnerabilities/
+  );
+  assert.match(
+    readFileSync(path.join(clean.directory, "unfixed-hasura.md"), "utf8"),
+    /^### hasura\n\nNo unfixed vulnerabilities/
+  );
+
+  // A Go runtime crash can also return 2, even after partial output.
+  for (const [status, output] of [
+    [1, ""],
+    [2, ""],
+    [2, nativeReport],
+    [42, ""],
+  ]) {
+    const failed = fixture(t);
+    const failureSummary = path.join(failed.directory, "summary.md");
+    const failure = failed.run(
+      "scripts/scan-container.mjs",
+      ["hasura", "--unfixed"],
+      {
+        GITHUB_STEP_SUMMARY: failureSummary,
+        GITHUB_EVENT_NAME: "pull_request",
+        RUNNER_TEMP: failed.directory,
+        PV_TEST_SCAN_EXIT: String(status),
+        PV_TEST_SCAN_OUTPUT: output,
+      }
+    );
+    assert.equal(failure.status, status);
+    assert.doesNotMatch(failure.stdout, /::warning/);
+    assert(
+      !existsSync(failureSummary),
+      "failed scans must not report advisory success"
+    );
+    assert(!existsSync(path.join(failed.directory, "unfixed-hasura.md")));
+  }
+
+  const unavailable = fixture(t);
+  const unavailableSummary = path.join(unavailable.directory, "summary.md");
+  const unavailableResult = unavailable.run(
+    "scripts/scan-container.mjs",
+    ["hasura", "--unfixed"],
+    {
+      GITHUB_STEP_SUMMARY: unavailableSummary,
+      GITHUB_EVENT_NAME: "pull_request",
+      RUNNER_TEMP: path.join(unavailable.directory, "missing-directory"),
+      PV_TEST_SCAN_OUTPUT: nativeReport,
+    }
+  );
+  assert.equal(unavailableResult.status, 0, unavailableResult.stderr);
+  assert.match(unavailableResult.stderr, /Unfixed advisory report unavailable/);
+  assert.match(
+    unavailableResult.stdout,
+    /::warning title=Unfixed image vulnerabilities/
+  );
+  assert.match(readFileSync(unavailableSummary, "utf8"), /CVE-2000-0001/);
+
+  const scheduled = fixture(t);
+  const scheduledResult = scheduled.run(
+    "scripts/scan-container.mjs",
+    ["hasura", "--unfixed"],
+    {
+      GITHUB_STEP_SUMMARY: path.join(scheduled.directory, "summary.md"),
+      GITHUB_EVENT_NAME: "schedule",
+      RUNNER_TEMP: scheduled.directory,
+      PV_TEST_SCAN_OUTPUT: nativeReport,
+    }
+  );
+  assert.equal(scheduledResult.status, 0, scheduledResult.stderr);
+  assert.match(scheduledResult.stdout, /::warning/);
+  assert(!existsSync(path.join(scheduled.directory, "unfixed-hasura.md")));
+});
+
+test("advisory wrapper downloads same-run reports and comments only on the current same-repository PR", async (t) => {
+  const workflow = parse(
+    readFileSync(".github/workflows/unfixed-image-advisories.yml", "utf8")
+  );
+  const job = workflow.jobs.comment;
+  assert.deepEqual(workflow.permissions, {});
+  assert.deepEqual(workflow.jobs.images.permissions, { contents: "read" });
+  assert.equal(
+    workflow.jobs.images.uses,
+    "./.github/workflows/security-scan.yml"
+  );
+  assert.equal(job.needs, "images");
+  assert.equal(
+    job.if,
+    "${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}"
+  );
+  assert.equal(job["continue-on-error"], true);
+  assert.deepEqual(job.permissions, { "pull-requests": "write" });
+  assert.equal(job.steps.length, 3);
+  const [download, verify, comment] = job.steps;
+  assert.match(download.uses, /^actions\/download-artifact@[a-f0-9]{40}$/);
+  assert.equal(download.id, "download");
+  assert.equal(download["continue-on-error"], true);
+  assert.equal(verify.env.DOWNLOAD_RESULT, "${{ steps.download.outcome }}");
+  assert.equal(
+    verify.env.EXPECTED_REPORTS,
+    "${{ needs.images.outputs.expected-reports }}"
+  );
+  assert.deepEqual(download.with, {
+    pattern: "unfixed-image-*",
+    path: "${{ runner.temp }}/unfixed-reports",
+    "merge-multiple": true,
+  });
+  assert.match(
+    comment.uses,
+    /^marocchino\/sticky-pull-request-comment@[a-f0-9]{40}$/
+  );
+  assert.equal(comment.if, "steps.report.outputs.current == 'true'");
+  assert.equal(comment.with.header, "unfixed-image-advisories");
+  assert.equal(
+    comment.with.only_update,
+    "${{ steps.report.outputs.only_update }}"
+  );
+  assert.equal(comment.with.path, "${{ steps.report.outputs.report_path }}");
+  assert.equal(comment.with.follow_symbolic_links, false);
+  assert.match(comment.with.message, /github.event.pull_request.head.sha/);
+  assert.match(
+    comment.with.message,
+    /Scanned merge commit: `\$\{\{ github.sha \}\}`/
+  );
+  assert.match(comment.with.message, /steps.report.outputs.incomplete/);
+  assert.match(comment.with.message, /\{\{\{content\}\}\}/);
+
+  const repository = "fixture/protocol-visualizer";
+  const pr = {
+    number: 12,
+    state: "open",
+    head: { sha: "fixture-head", repo: { full_name: repository } },
+  };
+  const require = createRequire(import.meta.url);
+  async function verifyStatus({
+    report = "Trivy reported unfixed vulnerabilities.",
+    current = pr,
+    imageResult = "success",
+    downloadResult = "success",
+    expectedReports = "1",
+  } = {}) {
+    const directory = mkdtempSync(path.join(tmpdir(), "pv-advisory-"));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    if (report !== null)
+      writeFileSync(path.join(directory, "unfixed-indexer.md"), report);
+    writeFileSync(
+      path.join(directory, "unrelated.md"),
+      "Trivy reported unfixed vulnerabilities."
+    );
+    const outputs = {};
+    await vm.runInNewContext(`(async () => {${verify.with.script}\n})()`, {
+      require,
+      context: {
+        repo: { owner: "fixture", repo: "protocol-visualizer" },
+        payload: { pull_request: pr },
+      },
+      github: {
+        rest: {
+          pulls: {
+            get: async (args) => {
+              assert.equal(args.pull_number, 12);
+              return { data: current };
+            },
+          },
+        },
+      },
+      process: {
+        env: {
+          REPORT_DIRECTORY: directory,
+          IMAGE_RESULT: imageResult,
+          DOWNLOAD_RESULT: downloadResult,
+          EXPECTED_REPORTS: expectedReports,
+        },
+      },
+      core: {
+        setOutput: (name, value) => {
+          outputs[name] = value;
+        },
+      },
+    });
+    if (outputs.report_path)
+      outputs.report_path = path.relative(directory, outputs.report_path);
+    return outputs;
+  }
+  assert.deepEqual(await verifyStatus(), {
+    current: "true",
+    only_update: false,
+    report_path: "unfixed-*.md",
+    incomplete: "",
+  });
+  assert.deepEqual(
+    await verifyStatus({ report: "No unfixed vulnerabilities." }),
+    {
+      current: "true",
+      only_update: true,
+      report_path: "unfixed-*.md",
+      incomplete: "",
+    }
+  );
+  assert.deepEqual(
+    await verifyStatus({
+      current: { ...pr, head: { ...pr.head, sha: "newer" } },
+    }),
+    {}
+  );
+  assert.deepEqual(
+    await verifyStatus({ current: { ...pr, state: "closed" } }),
+    {}
+  );
+  assert.deepEqual(
+    await verifyStatus({
+      current: {
+        ...pr,
+        head: { ...pr.head, repo: { full_name: "fork/repo" } },
+      },
+    }),
+    {}
+  );
+  const partial = await verifyStatus({ imageResult: "failure" });
+  assert.equal(partial.only_update, false);
+  assert.match(partial.incomplete, /advisory reports are unavailable/);
+  const missing = await verifyStatus({ report: null });
+  assert.equal(missing.only_update, true);
+  assert.match(missing.incomplete, /advisory reports are unavailable/);
+  const short = await verifyStatus({ expectedReports: "8" });
+  assert.equal(short.only_update, false);
+  assert.match(short.incomplete, /advisory reports are unavailable/);
+  const unavailable = await verifyStatus({ downloadResult: "failure" });
+  assert.equal(unavailable.only_update, true);
+  assert.equal(unavailable.report_path, "../no-unfixed-reports/*.md");
+  assert.match(unavailable.incomplete, /advisory reports are unavailable/);
 });
 
 test("provider native reporting is remote/advisory, but execution errors fail", (t) => {

@@ -315,7 +315,17 @@ test("production release checks out the exact push revision before read-only gat
     assert.equal(declaration.uses, `./.github/workflows/${path}`);
     const reusable = readFileSync(`.github/workflows/${path}`, "utf8");
     assert.match(reusable, /^ {2}workflow_call:$/m);
-    assert.match(reusable, /^ {2}pull_request:$/m);
+    assert(!/^ {2}pull_request:/m.test(reusable));
+    const advisory = parse(
+      readFileSync(".github/workflows/unfixed-image-advisories.yml", "utf8")
+    );
+    assert.deepEqual(advisory.on.pull_request.types, [
+      "opened",
+      "synchronize",
+      "reopened",
+    ]);
+    assert.equal(advisory.jobs.images.uses, declaration.uses);
+    assert.deepEqual(advisory.jobs.images.permissions, { contents: "read" });
     assert(!/^ {2}push:/m.test(reusable));
     assert(!reusable.includes("group: ${{ github.workflow }}"));
   }

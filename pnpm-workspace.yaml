@@ -1,14 +1,4 @@
 minimumReleaseAge: 10080
-minimumReleaseAgeExclude:
-  # User-selected Envio 3.19.0 and its exact native binaries, released 2026-11-26.
-  - "envio@3.19.0"
-  - "envio-linux-x64@3.19.0"
-  - "envio-darwin-x64@3.19.0"
-  - "envio-linux-arm64@3.19.0"
-  - "envio-darwin-arm64@3.19.0"
-  - "envio-linux-x64-musl@3.19.0"
-  - "body-parser@1.20.9"
-  - "fast-uri@3.1.9"
 preferFrozenLockfile: true
 trustPolicy: no-downgrade
 trustLockfile: false
@@ -60,10 +50,3 @@ overrides:
   "vitest@<4.1.11": "4.1.11"
 allowBuilds:
   "esbuild@0.28.2": true
-audit:
-  ignore:
-    # picomatch 4.0.7 (ReDoS in repeated extglobs). No patched version exists.
-    # Only apps/frontend > vite (and tinyglobby/fdir) uses it, at build time,
-    # with glob patterns from the repository config. Remove this entry when a
-    # patched picomatch release is available.
-    - GHSA-fc5q-39xc-vjpf

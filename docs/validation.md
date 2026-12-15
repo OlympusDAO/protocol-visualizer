@@ -49,4 +49,4 @@ Fixtures own uniquely named containers/volumes, including disposable anonymous m
 
 Canonical scripts write `output.log` and a small `result.json` under ignored `.validation/<timestamp>-<group>-<pid>/`, recording command, exit, timing and revision/dirty filenames. They preserve child failure status. Read native test/scanner output directly; no counter/schema/event protocol reconstructs them. Do not add command wrappers/redirection to collect logs. Earlier detailed receipts and scans remain historical, not fresh validation of later edits.
 
-The approved picomatch advisory remains under `audit.ignore`; zero audit exit is not zero advisories. No new advisory waiver is added. Source/image tests do not prove live deployment privacy or successful apply. See [security posture](security-posture.md) and the [native operator runbook](railway-self-hosting.md#manual-iac-plan-and-deployment).
+Source/image tests do not prove live deployment privacy or successful apply. See [security posture](security-posture.md) and the [native operator runbook](railway-self-hosting.md#manual-iac-plan-and-deployment).

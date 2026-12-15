@@ -11,6 +11,7 @@ RUN apt-get update \
         coreutils \
         curl \
         diffutils \
+        gcc-12-base \
         gzip \
         libapt-pkg6.0 \
         libattr1 \
@@ -21,6 +22,7 @@ RUN apt-get update \
         libcap2 \
         libcurl4 \
         libexpat1 \
+        libgcc-s1 \
         libgcrypt20 \
         libgssapi-krb5-2 \
         libgnutls30 \
@@ -47,6 +49,7 @@ RUN apt-get update \
         libsqlite3-0 \
         libssh-4 \
         libssl3 \
+        libstdc++6 \
         libsystemd0 \
         libudev1 \
         libuuid1 \
